@@ -4,6 +4,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "CrateTypes.h"
 #include "Grabber.h"
+#include "Flip.h"
 
 namespace crate
 {
@@ -14,6 +15,9 @@ struct RecentGrab
     Analysis analysis;
 };
 
+// The rendered (permanently changed) WAV for the current flip settings.
+enum class EditState { none, waiting, rendering, ready, failed };
+
 // What the editor draws. Copied out under a lock so the UI never touches live state.
 struct Snapshot
 {
@@ -22,8 +26,17 @@ struct Snapshot
     Analysis analysis;
     double shownBpm = 0.0;   // analysis.bpm, or the half/double the user picked
     std::shared_ptr<const std::vector<float>> peaks;
+    FlipSettings flip;
+    EditState editState = EditState::none;
+    float editProgress = 0.0f;
+    juce::File editFile;
     int version = 0;
+
+    // The source BPM the tempo controls work from (the detected BPM, or the half/double the user picked).
+    double sourceBpm() const { return shownBpm > 0.0 ? shownBpm : analysis.bpm; }
 };
+
+class EditRenderer;
 
 class CrateProcessor : public juce::AudioProcessor,
                        public GrabSink
@@ -86,7 +99,25 @@ public:
 
     void setShownBpm (double bpm);
 
+    // ---- Flip (key / tempo / reverse)
+    FlipSettings getFlip() const;
+    void setFlip (const FlipSettings& newSettings);
+
+    // The file a drag should hand to the DAW: the original, or the rendered flip once it's ready.
+    // Returns an empty File (and says why in the status line) if the flip is still rendering.
+    juce::File getDragFile();
+
+    // Called by the renderer thread.
+    void editStarted();
+    void editProgress (float p);
+    void editFinished (const FlipSettings& settings, const juce::File& file, const juce::String& error);
+
+    // Renders the current flip right now on the calling thread (used by tests).
+    juce::File renderEditNow();
+
 private:
+    void requestEdit();
+    void dropEdit (bool deleteFileIfUnused);
     void bump() { ++version; }
     void addToRecent (const GrabInfo& info, const Analysis& analysis);
     juce::PropertiesFile& settings();
@@ -113,6 +144,24 @@ private:
     std::atomic<bool> previewing { false }, followHost { false }, hostPlaying { false };
     std::atomic<double> hostBpm { 0.0 };
     int midiNote = -1;
+
+    // Flip state. The audio thread copies `flip` under flipLock into `audioFlip`.
+    FlipSettings flip;
+    juce::SpinLock flipLock;
+    FlipSettings audioFlip;
+    std::atomic<double> audioSourceBpm { 0.0 };
+    FlipPlayer player;
+    int maxBlock = 512;
+    bool lastAudioReverse = false;
+    bool restoringState = false;
+    juce::File restoredEditFile;
+
+    FlipSettings editSettings;
+    EditState editState = EditState::none;
+    float editProgressValue = 0.0f;
+    juce::File editFile;
+    bool editDragged = false;
+    std::unique_ptr<EditRenderer> renderer;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CrateProcessor)
 };

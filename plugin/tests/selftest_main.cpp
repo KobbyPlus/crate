@@ -60,7 +60,7 @@ static bool waitForReady (CrateProcessor& proc)
     return false;
 }
 
-// Loads a WAV like "Recent grabs" does, saves the plugin state like FL does, then restores it in a fresh instance.
+// Loads a WAV like "Recent grabs" does, saves the plugin state like a DAW does, then restores it in a fresh instance.
 static int runReopen (const juce::File& wav)
 {
     juce::MemoryBlock state;
@@ -72,6 +72,11 @@ static int runReopen (const juce::File& wav)
         first.reopen (r);
         if (! waitForReady (first)) return 2;
         first.setShownBpm (first.snapshot().analysis.bpm / 2.0);
+        FlipSettings f;
+        f.semitones = -1;
+        f.reverse = true;
+        first.setFlip (f);
+        first.renderEditNow();
         first.getStateInformation (state);
         std::cout << "first:  bpm " << first.snapshot().analysis.bpm << ", shown " << first.snapshot().shownBpm << ", state " << state.getSize() << " bytes\n";
     }
@@ -81,8 +86,10 @@ static int runReopen (const juce::File& wav)
     if (! waitForReady (second)) return 2;
     auto s = second.snapshot();
     std::cout << "second: bpm " << s.analysis.bpm << ", shown " << s.shownBpm << ", key " << Analyzer::keyName (s.analysis.key)
-              << ", peaks " << (s.peaks ? s.peaks->size() : 0) << ", file " << s.info.audioFile.getFileName() << "\n";
-    return s.shownBpm > 0 && s.peaks != nullptr ? 0 : 2;
+              << ", peaks " << (s.peaks ? s.peaks->size() : 0) << ", file " << s.info.audioFile.getFileName() << "\n"
+              << "flip:   semitones " << s.flip.semitones << ", reverse " << s.flip.reverse
+              << ", edit " << (s.editState == EditState::ready ? "ready: " + s.editFile.getFileName() : juce::String ("not ready")) << "\n";
+    return s.shownBpm > 0 && s.peaks != nullptr && s.flip.semitones == -1 && s.flip.reverse && s.editState == EditState::ready ? 0 : 2;
 }
 
 // Renders audio through processBlock: preview, MIDI trigger, and stopping at the end.
@@ -118,6 +125,75 @@ static int runAudio (const juce::File& wav)
     return (silent == 0.0f && loud > 0.01f && stopped == 0.0f && midiLoud > 0.01f && endedByItself) ? 0 : 2;
 }
 
+static void writeWav (const juce::File& f, const juce::AudioBuffer<float>& b, double sr)
+{
+    f.deleteFile();
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (f);
+    auto w = wav.createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (sr)
+                                              .withNumChannels (b.getNumChannels()).withBitsPerSample (24));
+    w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+}
+
+// Records the real-time preview (the audio-thread path) with a flip applied, at a host rate that
+// differs from the file's, plus the background-rendered WAV. Both can then be checked with crate-analyze.
+static int runFlipAudio (const juce::File& wav, const juce::File& outPrefix, int semis, double targetBpm, bool keyLock)
+{
+    CrateProcessor proc;
+    RecentGrab r;
+    r.info.audioFile = wav;
+    proc.reopen (r);
+    if (! waitForReady (proc)) return 2;
+
+    FlipSettings f;
+    f.semitones = semis;
+    f.targetBpm = targetBpm;
+    f.keyLock = keyLock;
+    proc.setFlip (f);
+
+    const double hostRate = 48000.0;
+    const int block = 480; // an odd size on purpose
+    proc.prepareToPlay (hostRate, block);
+    proc.setPreviewPlaying (true);
+
+    juce::AudioBuffer<float> rec (2, (int) (hostRate * 120));
+    juce::AudioBuffer<float> buf (2, block);
+    juce::MidiBuffer midi;
+    int written = 0;
+    bool finite = true;
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    while (proc.isPreviewPlaying() && written + block < rec.getNumSamples())
+    {
+        proc.processBlock (buf, midi);
+        for (int c = 0; c < 2; ++c)
+        {
+            rec.copyFrom (c, written, buf, c, 0, block);
+            for (int i = 0; i < block; ++i) finite = finite && std::isfinite (buf.getSample (c, i));
+        }
+        written += block;
+    }
+    const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
+    rec.setSize (2, written, true);
+    writeWav (outPrefix.withFileExtension (".live.wav"), rec, hostRate);
+
+    // Wait for the background render (it waits for the controls to settle first).
+    juce::File edit;
+    for (int i = 0; i < 400; ++i)
+    {
+        auto s = proc.snapshot();
+        if (s.editState == EditState::ready) { edit = s.editFile; break; }
+        juce::Thread::sleep (50);
+    }
+    const auto drag = proc.getDragFile();
+
+    std::cout << "live: " << written / hostRate << " s of audio in " << (int) ms << " ms (" << (written / hostRate) / (ms / 1000.0)
+              << "x real time), finite " << finite << "\n"
+              << "edit: " << edit.getFileName() << " (" << edit.getSize() << " bytes), drag gives " << drag.getFileName() << "\n";
+    if (edit.existsAsFile())
+        edit.copyFileTo (outPrefix.withFileExtension (".render.wav"));
+    return finite && edit.existsAsFile() && drag == edit ? 0 : 2;
+}
+
 static int runShot (const juce::File& out, const juce::File& wav, const juce::File& thumbFile, const juce::String& state)
 {
     CrateProcessor proc;
@@ -144,6 +220,15 @@ static int runShot (const juce::File& out, const juce::File& wav, const juce::Fi
         g.peaks = std::make_shared<const std::vector<float>> (computePeaks (*g.audio, 1400));
         proc.grabFinished (std::move (g));
         proc.seek (0.37);
+
+        if (state == "loaded")
+        {
+            FlipSettings f;
+            f.semitones = 2;
+            f.targetBpm = 150;
+            proc.setFlip (f);
+            proc.renderEditNow();
+        }
     }
     else if (state == "busy")
     {
@@ -180,6 +265,10 @@ int main (int argc, char* argv[])
     auto cwd = juce::File::getCurrentWorkingDirectory();
     if (mode == "grab")
         return runGrab (argv[2]);
+    if (mode == "flipaudio" && argc >= 7)
+        return runFlipAudio (cwd.getChildFile (argv[2]), cwd.getChildFile (argv[3]),
+                             juce::String (argv[4]).getIntValue(), juce::String (argv[5]).getDoubleValue(),
+                             juce::String (argv[6]).getIntValue() != 0);
     if (mode == "audio")
         return runAudio (cwd.getChildFile (argv[2]));
     if (mode == "reopen")

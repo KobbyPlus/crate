@@ -1,4 +1,7 @@
-CRATE FOR FL STUDIO (macOS)
+CRATE PLUGIN (macOS)
+
+Works in any DAW that loads VST3 or Audio Units: Logic Pro, GarageBand,
+Ableton Live, FL Studio, Studio One, Bitwig, Reaper and others.
 
 1. Copy Crate.vst3 to   ~/Library/Audio/Plug-Ins/VST3
    and Crate.component to ~/Library/Audio/Plug-Ins/Components
@@ -6,6 +9,6 @@ CRATE FOR FL STUDIO (macOS)
       xattr -cr ~/Library/Audio/Plug-Ins/VST3/Crate.vst3 ~/Library/Audio/Plug-Ins/Components/Crate.component
 3. Crate needs FFmpeg. Install Homebrew (brew.sh), then:  brew install ffmpeg
    (yt-dlp and Deno download themselves on the first grab.)
-4. In FL Studio: Options > Manage plugins > Find installed plugins.
+4. Rescan plugins in your DAW, then load Crate as an instrument.
 
 Only grab beats you're allowed to use. A free download isn't a license to release.

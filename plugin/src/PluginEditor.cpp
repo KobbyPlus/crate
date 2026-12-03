@@ -8,7 +8,7 @@ using namespace theme;
 
 namespace
 {
-constexpr int kW = 760, kH = 520, kPad = 20;
+constexpr int kW = 820, kH = 632, kPad = 20;
 
 const juce::String dot1 = juce::String::fromUTF8 (" \xc2\xb7 ");
 const juce::String dot2 = juce::String::fromUTF8 ("  \xc2\xb7  ");
@@ -124,6 +124,98 @@ void Switch::paintButton (juce::Graphics& g, bool over, bool)
     g.drawText (getButtonText(), r.withTrimmedLeft (10.0f), juce::Justification::centredLeft);
 }
 
+// ================================================================== stepper
+
+void Stepper::setValue (const juce::String& text, bool isChanged, bool isEnabled)
+{
+    if (text == value && isChanged == changed && isEnabled == enabled) return;
+    value = text; changed = isChanged; enabled = isEnabled;
+    repaint();
+}
+
+int Stepper::zone (juce::Point<int> p) const
+{
+    const auto b = box();
+    if (p.x < b.getX() + 32) return -1;
+    if (p.x > b.getRight() - 32) return 1;
+    return 0;
+}
+
+void Stepper::paint (juce::Graphics& g)
+{
+    g.setColour (dim);
+    g.setFont (font (10.5f, Weight::semibold).withExtraKerningFactor (0.08f));
+    g.drawText (caption, getLocalBounds().removeFromTop (14), juce::Justification::centredLeft);
+
+    const auto b = box().toFloat().reduced (0.5f);
+    const auto mouse = getMouseXYRelative();
+    const bool over = isMouseOver() && enabled;
+
+    g.setColour (ink2);
+    g.fillRoundedRectangle (b, 10.0f);
+    g.setColour (changed ? red.withAlpha (0.75f) : (over ? line2.brighter (0.4f) : line2));
+    g.drawRoundedRectangle (b, 10.0f, changed ? 1.5f : 1.0f);
+
+    auto drawSign = [&] (juce::Rectangle<float> r, bool plus, bool hot)
+    {
+        g.setColour (hot ? ink3 : juce::Colours::transparentBlack);
+        g.fillRoundedRectangle (r.reduced (3.0f), 7.0f);
+        g.setColour (enabled ? (hot ? light : mute) : dim.withAlpha (0.5f));
+        const auto c = r.getCentre();
+        g.fillRoundedRectangle (juce::Rectangle<float> (10.0f, 2.0f).withCentre (c), 1.0f);
+        if (plus) g.fillRoundedRectangle (juce::Rectangle<float> (2.0f, 10.0f).withCentre (c), 1.0f);
+    };
+    drawSign (b.withWidth (32.0f), false, over && zone (mouse) == -1);
+    drawSign (b.withTrimmedLeft (b.getWidth() - 32.0f), true, over && zone (mouse) == 1);
+
+    g.setColour (! enabled ? dim : (changed ? light : mute));
+    g.setFont (font (15.0f, Weight::semibold));
+    g.drawFittedText (value, b.reduced (32.0f, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.8f);
+}
+
+void Stepper::mouseDown (const juce::MouseEvent& e)
+{
+    draggingValue = false;
+    dragApplied = 0;
+    if (! enabled || ! box().contains (e.getPosition())) return;
+
+    const int z = zone (e.getPosition());
+    if (z != 0 && onStep) onStep (z, e.mods.isShiftDown());
+    draggingValue = z == 0;
+}
+
+void Stepper::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! draggingValue || ! enabled || ! onStep) return;
+    const int steps = -e.getDistanceFromDragStartY() / 8;
+    if (steps != dragApplied)
+    {
+        onStep (steps - dragApplied, e.mods.isShiftDown());
+        dragApplied = steps;
+    }
+}
+
+void Stepper::mouseUp (const juce::MouseEvent&)
+{
+    draggingValue = false;
+}
+
+void Stepper::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (enabled && zone (e.getPosition()) == 0 && onReset) onReset();
+}
+
+void Stepper::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    if (! enabled || ! onStep) return;
+    wheelAccum += w.deltaY;
+    if (std::abs (wheelAccum) >= 0.1f)
+    {
+        onStep (wheelAccum > 0 ? 1 : -1, e.mods.isShiftDown());
+        wheelAccum = 0.0f;
+    }
+}
+
 // ================================================================== tile
 
 void Tile::set (const juce::String& v, const juce::String& s, bool w)
@@ -165,11 +257,13 @@ void Tile::mouseUp (const juce::MouseEvent& e)
 
 // ================================================================== waveform
 
-void WaveformView::setData (std::shared_ptr<const std::vector<float>> p, const juce::File& f)
+void WaveformView::setData (std::shared_ptr<const std::vector<float>> p, bool rev, const juce::String& c, bool drag)
 {
-    if (p == peaks && f == file) return;
+    if (p == peaks && rev == reversed && c == chip && drag == canDrag) return;
     peaks = std::move (p);
-    file = f;
+    reversed = rev;
+    chip = c;
+    canDrag = drag;
     repaint();
 }
 
@@ -198,8 +292,9 @@ void WaveformView::paint (juce::Graphics& g)
 
     for (int b = 0; b < bars; ++b)
     {
-        const size_t s = (size_t) ((double) b / bars * p.size());
-        const size_t e = juce::jmax (s + 1, (size_t) ((double) (b + 1) / bars * p.size()));
+        const int bi = reversed ? bars - 1 - b : b;
+        const size_t s = (size_t) ((double) bi / bars * p.size());
+        const size_t e = juce::jmax (s + 1, (size_t) ((double) (bi + 1) / bars * p.size()));
         float m = 0.0f;
         for (size_t i = s; i < e && i < p.size(); ++i) m = juce::jmax (m, p[i]);
 
@@ -217,17 +312,17 @@ void WaveformView::paint (juce::Graphics& g)
     }
 
     // The hint chip.
-    const juce::String hint = hover ? juce::String::fromUTF8 ("Drag into your Playlist  \xe2\x86\x92") : "WAV" + dot2 + "drag me";
+    const juce::String hint = hover && canDrag ? juce::String::fromUTF8 ("Drag into your DAW  \xe2\x86\x92") : chip;
     g.setFont (font (hover ? 13.0f : 11.0f, Weight::semibold));
     const float tw = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), hint) + 24.0f;
-    auto chip = hover ? juce::Rectangle<float> (tw, 30.0f).withCentre (r.getCentre())
-                      : juce::Rectangle<float> (tw, 22.0f).withPosition (r.getX() + 10.0f, r.getY() + 8.0f);
+    auto chipBox = hover ? juce::Rectangle<float> (tw, 30.0f).withCentre (r.getCentre())
+                         : juce::Rectangle<float> (tw, 22.0f).withPosition (r.getX() + 10.0f, r.getY() + 8.0f);
     g.setColour (ink.withAlpha (0.82f));
-    g.fillRoundedRectangle (chip, chip.getHeight() * 0.5f);
+    g.fillRoundedRectangle (chipBox, chipBox.getHeight() * 0.5f);
     g.setColour (hover ? red.withAlpha (0.7f) : line2);
-    g.drawRoundedRectangle (chip, chip.getHeight() * 0.5f, 1.0f);
+    g.drawRoundedRectangle (chipBox, chipBox.getHeight() * 0.5f, 1.0f);
     g.setColour (hover ? light : mute);
-    g.drawText (hint, chip, juce::Justification::centred);
+    g.drawText (hint, chipBox, juce::Justification::centred);
 }
 
 void WaveformView::mouseDown (const juce::MouseEvent&)
@@ -237,10 +332,14 @@ void WaveformView::mouseDown (const juce::MouseEvent&)
 
 void WaveformView::mouseDrag (const juce::MouseEvent& e)
 {
-    if (dragging || e.getDistanceFromDragStart() < 6 || ! file.existsAsFile())
+    if (dragging || e.getDistanceFromDragStart() < 6)
         return;
 
     dragging = true;
+    const auto file = proc.getDragFile();
+    if (! file.existsAsFile())
+        return;
+
     juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this,
                                                                 [safe = juce::Component::SafePointer<WaveformView> (this)]
                                                                 {
@@ -298,7 +397,7 @@ CrateEditor::CrateEditor (CrateProcessor& p) : juce::AudioProcessorEditor (p), p
     for (auto* t : { &bpmTile, &keyTile, &camelotTile, &altTile })
         addChildComponent (t);
 
-    wave.setTooltip ("Drag this into FL's Playlist (or onto a channel). Click to preview from that spot.");
+    wave.setTooltip ("Drag this into your DAW's timeline or onto a sampler. Click to preview from that spot.");
     addChildComponent (wave);
 
     playButton.onClick = [this] { proc.setPreviewPlaying (! proc.isPreviewPlaying()); };
@@ -307,12 +406,78 @@ CrateEditor::CrateEditor (CrateProcessor& p) : juce::AudioProcessorEditor (p), p
 
     followSwitch.setToggleState (proc.getFollowHost(), juce::dontSendNotification);
     followSwitch.onClick = [this] { proc.setFollowHost (followSwitch.getToggleState()); };
-    followSwitch.setTooltip ("While FL plays, Crate plays the beat from the song position, so you can write over it without dragging it in");
+    followSwitch.setTooltip ("While your DAW plays, Crate plays the beat from the song position, so you can write over it without dragging it in");
     addChildComponent (followSwitch);
 
-    showFileButton.onClick = [this] { if (snap.info.audioFile.existsAsFile()) snap.info.audioFile.revealToUser(); };
+    showFileButton.onClick = [this]
+    {
+        const auto f = snap.editState == EditState::ready && snap.editFile.existsAsFile() ? snap.editFile : snap.info.audioFile;
+        if (f.existsAsFile()) f.revealToUser();
+    };
     showFileButton.setTooltip ("Open the Crate Grabs folder with this WAV selected");
     addChildComponent (showFileButton);
+
+    // ---- Flip controls
+    keyStep.setTooltip ("Shift the key in semitones without changing the tempo. Drag up/down, scroll, or click -/+. Double-click to reset.");
+    keyStep.onStep = [this] (int d, bool)
+    {
+        changeFlip ([d] (FlipSettings& f, double src)
+        {
+            if (f.keyLock) f.semitones += d;
+            else if (src > 0) f.targetBpm = f.outputBpm (src) * std::pow (2.0, d / 12.0); // record mode: key and speed move together
+        });
+    };
+    keyStep.onReset = [this] { changeFlip ([] (FlipSettings& f, double) { if (f.keyLock) f.semitones = 0; else f.targetBpm = 0; }); };
+
+    fineStep.setTooltip ("Detune in cents (5 per step) to line the beat up with a sample that's slightly off. Double-click to reset.");
+    fineStep.onStep = [this] (int d, bool fine) { changeFlip ([d, fine] (FlipSettings& f, double) { f.cents += d * (fine ? 1 : 5); }); };
+    fineStep.onReset = [this] { changeFlip ([] (FlipSettings& f, double) { f.cents = 0; }); };
+
+    tempoStep.setTooltip ("Change the tempo without changing the key. Hold Shift for 0.1 BPM steps. Double-click to reset.");
+    tempoStep.onStep = [this] (int d, bool fine)
+    {
+        changeFlip ([d, fine] (FlipSettings& f, double src)
+        {
+            if (src <= 0) return;
+            const double step = fine ? 0.1 : 1.0;
+            const double now = f.outputBpm (src);
+            f.targetBpm = std::round ((now + d * step) / step) * step;
+        });
+    };
+    tempoStep.onReset = [this] { changeFlip ([] (FlipSettings& f, double) { f.targetBpm = 0; }); };
+
+    halfButton.setTooltip ("Half the tempo");
+    halfButton.onClick = [this] { changeFlip ([] (FlipSettings& f, double src) { if (src > 0) f.targetBpm = f.outputBpm (src) / 2.0; }); };
+    doubleButton.setTooltip ("Double the tempo");
+    doubleButton.onClick = [this] { changeFlip ([] (FlipSettings& f, double src) { if (src > 0) f.targetBpm = f.outputBpm (src) * 2.0; }); };
+    syncButton.setTooltip ("Match your project's tempo");
+    syncButton.onClick = [this]
+    {
+        const double host = proc.getHostBpm();
+        if (host <= 0)
+            return proc.showMessage ("Your DAW hasn't sent a tempo yet. Press play once, then hit Sync.");
+        changeFlip ([host] (FlipSettings& f, double) { f.targetBpm = host; });
+    };
+
+    keyLockSwitch.setTooltip ("On: key and tempo move separately. Off: it plays like a record, so faster also means higher.");
+    keyLockSwitch.onClick = [this]
+    {
+        const bool on = keyLockSwitch.getToggleState();
+        changeFlip ([on] (FlipSettings& f, double) { f.keyLock = on; f.semitones = 0; f.cents = 0; });
+    };
+    reverseSwitch.setTooltip ("Play the beat backwards");
+    reverseSwitch.onClick = [this]
+    {
+        const bool on = reverseSwitch.getToggleState();
+        changeFlip ([on] (FlipSettings& f, double) { f.reverse = on; });
+    };
+    resetButton.setTooltip ("Back to the original key and tempo");
+    resetButton.onClick = [this] { changeFlip ([] (FlipSettings& f, double) { f = FlipSettings(); }); };
+
+    for (juce::Component* c : { (juce::Component*) &keyStep, (juce::Component*) &fineStep, (juce::Component*) &tempoStep,
+                                (juce::Component*) &halfButton, (juce::Component*) &doubleButton, (juce::Component*) &syncButton,
+                                (juce::Component*) &resetButton, (juce::Component*) &keyLockSwitch, (juce::Component*) &reverseSwitch })
+        addChildComponent (c);
 
     refresh();
     startTimerHz (30);
@@ -327,6 +492,18 @@ CrateEditor::~CrateEditor()
 juce::Rectangle<int> CrateEditor::cardArea() const
 {
     return { kPad, 154, kW - 2 * kPad, 124 };
+}
+
+juce::Rectangle<int> CrateEditor::flipArea() const
+{
+    return { kPad, 384, getWidth() - 2 * kPad, 96 };
+}
+
+void CrateEditor::changeFlip (std::function<void (FlipSettings&, double)> edit)
+{
+    auto f = proc.getFlip();
+    edit (f, proc.snapshot().sourceBpm());
+    proc.setFlip (f);
 }
 
 void CrateEditor::resized()
@@ -345,11 +522,36 @@ void CrateEditor::resized()
         x += tileW + 10;
     }
 
-    wave.setBounds (kPad, 384, w - 2 * kPad, 76);
+    // Flip panel: steppers on top, switches below.
+    {
+        auto area = flipArea().reduced (14, 10);
+        auto row = area.removeFromTop (48);
+        keyStep.setBounds (row.removeFromLeft (150));
+        row.removeFromLeft (12);
+        fineStep.setBounds (row.removeFromLeft (140));
+        row.removeFromLeft (12);
+        tempoStep.setBounds (row.removeFromLeft (190));
+        row.removeFromLeft (8);
+        auto buttons = row.withTrimmedTop (16);
+        halfButton.setBounds (buttons.removeFromLeft (44));
+        buttons.removeFromLeft (6);
+        doubleButton.setBounds (buttons.removeFromLeft (44));
+        buttons.removeFromLeft (6);
+        syncButton.setBounds (buttons.removeFromLeft (62));
+        resetButton.setBounds (buttons.removeFromRight (74));
 
-    playButton.setBounds (kPad, 472, 36, 36);
-    followSwitch.setBounds (kPad + 128, 474, 230, 32);
-    showFileButton.setBounds (w - kPad - 112, 474, 112, 32);
+        area.removeFromTop (8);
+        auto row2 = area.removeFromTop (26);
+        keyLockSwitch.setBounds (row2.removeFromLeft (120));
+        row2.removeFromLeft (12);
+        reverseSwitch.setBounds (row2.removeFromLeft (110));
+    }
+
+    wave.setBounds (kPad, 492, w - 2 * kPad, 76);
+
+    playButton.setBounds (kPad, 584, 36, 36);
+    followSwitch.setBounds (kPad + 128, 586, 230, 32);
+    showFileButton.setBounds (w - kPad - 112, 586, 112, 32);
 }
 
 void CrateEditor::paint (juce::Graphics& g)
@@ -379,15 +581,6 @@ void CrateEditor::paint (juce::Graphics& g)
         g.setColour (light);
         g.setFont (font (20.0f, Weight::extrabold).withExtraKerningFactor (-0.02f));
         g.drawText ("Crate", kPad + 40, 12, 80, 32, juce::Justification::centredLeft);
-
-        auto pill = juce::Rectangle<float> (kPad + 108.0f, 18.0f, 92.0f, 20.0f);
-        g.setColour (purple.withAlpha (0.5f));
-        g.fillRoundedRectangle (pill, 10.0f);
-        g.setColour (line2);
-        g.drawRoundedRectangle (pill, 10.0f, 1.0f);
-        g.setColour (mute);
-        g.setFont (font (11.0f, Weight::semibold));
-        g.drawText ("for FL Studio", pill, juce::Justification::centred);
 
         g.setColour (line);
         g.fillRect (0, 55, getWidth(), 1);
@@ -454,7 +647,7 @@ void CrateEditor::paint (juce::Graphics& g)
 
         g.setColour (mute);
         g.setFont (font (13.5f));
-        g.drawFittedText ("Paste a YouTube link and hit Grab. Crate saves it as a WAV, finds the BPM and key,\nand you drag it straight into your Playlist.",
+        g.drawFittedText ("Paste a YouTube link and hit Grab. Crate saves it as a WAV, finds the BPM and key,\nlets you flip the key and tempo, and you drag it straight into your project.",
                           area.withY (top + 112).withHeight (44).reduced (40, 0), juce::Justification::centredTop, 2);
 
         g.setColour (dim);
@@ -508,12 +701,14 @@ void CrateEditor::paint (juce::Graphics& g)
     g.setFont (font (12.5f));
     g.drawText (details.joinIntoString (dot2), info.removeFromTop (20), juce::Justification::centredLeft);
 
-    // File name chip (what FL will call the clip).
+    // File name chip: what your DAW will call the clip.
     if (snap.info.audioFile != juce::File())
     {
         auto chipRow = info.removeFromBottom (24);
         g.setFont (font (11.5f, Weight::semibold));
-        const auto name = snap.info.audioFile.getFileName();
+        const bool flipped = ! snap.flip.isNeutral (snap.sourceBpm());
+        const auto name = ! flipped ? snap.info.audioFile.getFileName()
+                        : (snap.editState == EditState::ready ? snap.editFile.getFileName() : juce::String ("Rendering the flipped WAV..."));
         const float tw = juce::jmin ((float) chipRow.getWidth(), juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), name) + 22.0f);
         auto chip = chipRow.toFloat().withWidth (tw);
         g.setColour (purple.withAlpha (0.45f));
@@ -527,7 +722,24 @@ void CrateEditor::paint (juce::Graphics& g)
     // Bottom bar label.
     g.setColour (light);
     g.setFont (font (13.5f, Weight::semibold));
-    g.drawText (proc.isPreviewPlaying() ? "Stop" : "Preview", kPad + 46, 474, 70, 32, juce::Justification::centredLeft);
+    g.drawText (proc.isPreviewPlaying() ? "Stop" : "Preview", kPad + 46, 586, 70, 32, juce::Justification::centredLeft);
+
+    // Flip panel background.
+    {
+        const auto fa = flipArea().toFloat();
+        g.setColour (ink2.withAlpha (0.55f));
+        g.fillRoundedRectangle (fa, 14.0f);
+        g.setColour (line);
+        g.drawRoundedRectangle (fa.reduced (0.5f), 14.0f, 1.0f);
+
+        g.setColour (dim);
+        g.setFont (font (11.5f));
+        const auto hint = snap.flip.isNeutral (snap.sourceBpm()) ? juce::String ("Changes save to a new WAV automatically, ready to drag.")
+                        : snap.editState == EditState::ready ? juce::String ("Flipped WAV ready. Drag the waveform.")
+                        : juce::String ("Rendering the flipped WAV...");
+        g.drawText (hint, fa.toNearestInt().reduced (14, 10).removeFromBottom (26).withTrimmedLeft (260),
+                    juce::Justification::centredRight);
+    }
 }
 
 void CrateEditor::refresh()
@@ -538,7 +750,10 @@ void CrateEditor::refresh()
     const bool loaded = snap.info.hasAudio() || snap.peaks != nullptr;
     for (juce::Component* c : { (juce::Component*) &bpmTile, (juce::Component*) &keyTile, (juce::Component*) &camelotTile,
                                 (juce::Component*) &altTile, (juce::Component*) &wave, (juce::Component*) &playButton,
-                                (juce::Component*) &followSwitch, (juce::Component*) &showFileButton })
+                                (juce::Component*) &followSwitch, (juce::Component*) &showFileButton,
+                                (juce::Component*) &keyStep, (juce::Component*) &fineStep, (juce::Component*) &tempoStep,
+                                (juce::Component*) &halfButton, (juce::Component*) &doubleButton, (juce::Component*) &syncButton,
+                                (juce::Component*) &resetButton, (juce::Component*) &keyLockSwitch, (juce::Component*) &reverseSwitch })
         c->setVisible (loaded);
 
     grabButton.setButtonText (snap.status.busy() ? "Cancel" : "Grab");
@@ -550,27 +765,40 @@ void CrateEditor::refresh()
         thumb = thumbFile.existsAsFile() ? juce::ImageFileFormat::loadFrom (thumbFile) : juce::Image();
     }
 
-    // BPM.
     const auto& a = snap.analysis;
-    const double shown = snap.shownBpm > 0 ? snap.shownBpm : a.bpm;
+    const auto& f = snap.flip;
+    const double src = snap.sourceBpm();
+    const double outBpm = f.outputBpm (src);
+    const double semis = f.totalSemitones (src);
+    int residual = 0;
+    const int outKey = shiftedKey (a.key, semis, &residual);
+    const bool tempoChanged = f.changesTempo (src);
+    const bool keyChanged = std::abs (semis) > 0.004;
+
+    // BPM (what you'll get after the flip).
     const double host = proc.getHostBpm();
+    const double shownOut = std::round (outBpm * 10.0) / 10.0;
     juce::String bpmSub;
-    if (! a.hasBpm())            bpmSub = "Couldn't find a steady beat";
-    else if (a.bpmConfidence < 0.15) bpmSub = "Double-check this one by ear";
-    else if (host > 0 && std::abs (host - shown) < 0.05) bpmSub = "FL is on the same tempo";
-    else if (host > 0)           bpmSub = "FL is at " + Analyzer::formatBpm (std::round (host * 100.0) / 100.0) + dot2 + "click to copy";
-    else                         bpmSub = "Click to copy";
-    bpmTile.set (Analyzer::formatBpm (shown), bpmSub, a.hasBpm() && a.bpmConfidence < 0.15);
+    if (! a.hasBpm())                 bpmSub = "Couldn't find a steady beat";
+    else if (tempoChanged)            bpmSub = "Was " + Analyzer::formatBpm (src) + dot2 + "click to copy";
+    else if (a.bpmConfidence < 0.15)  bpmSub = "Double-check this one by ear";
+    else if (host > 0 && std::abs (host - outBpm) < 0.05) bpmSub = "Same as your project";
+    else if (host > 0)                bpmSub = "Project is at " + Analyzer::formatBpm (std::round (host * 100.0) / 100.0) + dot2 + "click to copy";
+    else                              bpmSub = "Click to copy";
+    bpmTile.set (Analyzer::formatBpm (shownOut), bpmSub, a.hasBpm() && ! tempoChanged && a.bpmConfidence < 0.15);
 
     // Key.
     if (a.hasKey())
     {
-        const bool unsure = a.keyConfidence < 0.3 && a.altKey >= 0;
-        keyTile.set (Analyzer::keyShort (a.key),
-                     unsure ? "Could also be " + Analyzer::keyName (a.altKey)
-                            : Analyzer::keyName (a.key) + dot2 + "rel. " + Analyzer::relativeKey (a.key),
-                     false);
-        camelotTile.set (Analyzer::camelot (a.key), camelotNeighbours (a.key));
+        juce::String sub;
+        if (keyChanged)
+            sub = "Was " + Analyzer::keyShort (a.key) + (residual != 0 ? dot2 + (residual > 0 ? "+" : "") + juce::String (residual) + " cents" : juce::String());
+        else if (a.keyConfidence < 0.3 && a.altKey >= 0)
+            sub = "Could also be " + Analyzer::keyName (a.altKey);
+        else
+            sub = Analyzer::keyName (a.key) + dot2 + "rel. " + Analyzer::relativeKey (a.key);
+        keyTile.set (Analyzer::keyShort (outKey), sub, false);
+        camelotTile.set (Analyzer::camelot (outKey), camelotNeighbours (outKey));
     }
     else
     {
@@ -578,23 +806,79 @@ void CrateEditor::refresh()
         camelotTile.set ("?", {});
     }
 
-    // Half / double.
+    // Half / double relabels the original tempo.
     if (a.hasBpm())
     {
-        auto options = otherTempos (a.bpm, shown);
+        auto options = otherTempos (a.bpm, src);
         if (options.size() >= 2)
             altTile.set (Analyzer::formatBpm (options[0]) + dot2 + Analyzer::formatBpm (options[1]),
-                         std::abs (shown - a.bpm) > 0.01 ? "Detected " + Analyzer::formatBpm (a.bpm) + ", click to switch" : "Click one to switch");
+                         std::abs (src - a.bpm) > 0.01 ? "Detected " + Analyzer::formatBpm (a.bpm) + ", click to switch" : "Original at half / double time");
     }
     else
     {
         altTile.set ("-", {});
     }
 
-    wave.setData (snap.peaks, snap.info.audioFile);
+    updateFlipControls();
+
+    // Waveform chip.
+    juce::String chip = "WAV" + dot2 + "drag me";
+    bool canDrag = snap.info.hasAudio();
+    if (! f.isNeutral (src))
+    {
+        switch (snap.editState)
+        {
+            case EditState::ready:     chip = "Flipped WAV" + dot2 + "drag me"; break;
+            case EditState::rendering: chip = "Rendering flip  " + juce::String (juce::roundToInt (snap.editProgress * 100.0f)) + "%"; canDrag = false; break;
+            case EditState::failed:    chip = "Render failed. Change a control to retry"; canDrag = false; break;
+            case EditState::waiting:
+            case EditState::none:      chip = "Rendering flip..."; canDrag = false; break;
+        }
+    }
+    wave.setData (snap.peaks, f.reverse, chip, canDrag);
+
     playButton.setPlaying (proc.isPreviewPlaying());
     followSwitch.setToggleState (proc.getFollowHost(), juce::dontSendNotification);
     repaint();
+}
+
+void CrateEditor::updateFlipControls()
+{
+    const auto& f = snap.flip;
+    const double src = snap.sourceBpm();
+    const bool haveTempo = src > 0;
+
+    auto signedText = [] (double v, int decimals)
+    {
+        if (std::abs (v) < 0.005) return juce::String ("0");
+        return (v > 0 ? "+" : "") + (decimals == 0 ? juce::String (juce::roundToInt (v)) : juce::String (v, decimals));
+    };
+
+    if (f.keyLock)
+        keyStep.setValue (signedText (f.semitones, 0) + (f.semitones == 1 || f.semitones == -1 ? " semitone" : " semitones"), f.semitones != 0);
+    else
+        keyStep.setValue (signedText (f.totalSemitones (src), 1) + " (linked)", f.changesPitch (src), haveTempo);
+
+    fineStep.setValue (f.keyLock ? signedText (f.cents, 0) + " cents" : juce::String ("linked"), f.keyLock && f.cents != 0, f.keyLock);
+
+    if (haveTempo)
+    {
+        const double out = std::round (f.outputBpm (src) * 10.0) / 10.0;
+        const double pct = (f.tempoRatio (src) - 1.0) * 100.0;
+        tempoStep.setValue (Analyzer::formatBpm (out) + " BPM" + (f.changesTempo (src) ? "  (" + signedText (pct, 1) + "%)" : juce::String()),
+                            f.changesTempo (src));
+    }
+    else
+    {
+        tempoStep.setValue ("No BPM found", false, false);
+    }
+
+    for (auto* b : { &halfButton, &doubleButton, &syncButton })
+        b->setEnabled (haveTempo);
+    resetButton.setEnabled (! f.isNeutral (src) || f.cents != 0 || f.semitones != 0 || ! f.keyLock);
+
+    keyLockSwitch.setToggleState (f.keyLock, juce::dontSendNotification);
+    reverseSwitch.setToggleState (f.reverse, juce::dontSendNotification);
 }
 
 void CrateEditor::timerCallback()
@@ -697,7 +981,7 @@ void CrateEditor::showMenu()
                              else proc.showMessage ("No grabs logged yet.");
                          }
                          else if (result == 6)
-                             proc.showMessage ("Crate for FL Studio " JUCE_APPLICATION_VERSION_STRING
+                             proc.showMessage ("Crate " JUCE_APPLICATION_VERSION_STRING
                                                ". Uses yt-dlp, FFmpeg and Deno. Only grab beats you have the right to use.");
                      });
 }

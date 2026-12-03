@@ -17,9 +17,9 @@ BPM and key data provided by [GetSongBPM](https://getsongbpm.com).
 - **Share card:** export a story-sized (1080×1920) image for IG and TikTok.
 - **Shortcut:** `Alt+Shift+C` opens and closes the panel.
 
-## Crate for FL Studio
+## Crate plugin
 
-There's also a Crate plugin for FL Studio: paste a YouTube link, get the WAV with its BPM and key, and drag it into your Playlist. See [fl-plugin/](fl-plugin/README.md).
+There's also a Crate plugin for any DAW (VST3, plus AU on Mac): paste a YouTube link, get the WAV with its BPM and key, flip the key and tempo, and drag it into your project. See [plugin/](plugin/README.md).
 
 ## Install
 

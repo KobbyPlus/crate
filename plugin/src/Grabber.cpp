@@ -284,7 +284,7 @@ void Grabber::runGrab()
         return fail ("Cancelled.");
     }
 
-    // 5. Give it a name FL will show on the clip: "Title [140 BPM F#m].wav"
+    // 5. Give it a name your DAW will show on the clip: "Title [140 BPM F#m].wav"
     auto base = juce::File::createLegalFileName (result.info.title).trim();
     if (base.length() > 80) base = base.substring (0, 80).trim();
     if (base.isEmpty()) base = "Crate grab";
@@ -296,7 +296,7 @@ void Grabber::runGrab()
 
     auto grabs = Tools::grabsDir();
     grabs.createDirectory();
-    auto dest = grabs.getNonexistentChildFile (base, ".wav", false);
+    auto dest = grabs.getNonexistentChildFile (base, ".wav", true);
     if (! wav.moveFileTo (dest))
     {
         work.deleteRecursively();

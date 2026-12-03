@@ -186,7 +186,7 @@ juce::String Tools::download (const juce::String& url, const juce::File& dest, c
             .withConnectionTimeoutMs (30000)
             .withNumRedirectsToFollow (10)
             .withStatusCode (&status)
-            .withExtraHeaders ("User-Agent: Crate-FL\r\n"));
+            .withExtraHeaders ("User-Agent: Crate-Plugin\r\n"));
 
     if (stream == nullptr)
         return "Couldn't reach GitHub to download " + label + ". Check your internet connection.";

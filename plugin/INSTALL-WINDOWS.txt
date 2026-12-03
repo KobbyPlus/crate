@@ -1,0 +1,31 @@
+CRATE PLUGIN (Windows)
+
+Works in any DAW that loads VST3 plugins: FL Studio, Ableton Live, Studio One,
+Bitwig, Cubase, Reaper and others.
+
+1. Copy the "Crate.vst3" folder into:
+      C:\Program Files\Common Files\VST3
+2. Rescan plugins in your DAW. For example:
+   - FL Studio: Options > Manage plugins > Find installed plugins
+   - Ableton Live: Settings > Plug-Ins > turn on VST3 system folders > Rescan
+   - Studio One: it scans on start-up; check Options > Locations > VST Plug-ins
+3. Load Crate as an instrument (it sits where a sampler would).
+
+Using it
+- Copy a YouTube link, open Crate, hit Grab.
+- The first grab downloads three free helpers (yt-dlp, FFmpeg, Deno), about
+  160 MB, one time. They live in %APPDATA%\Crate\tools.
+- Flip it: change the Key (semitones), Fine tune (cents) and Tempo on their own,
+  hit Sync to match your project, or turn Key lock off to speed it up like a
+  record. Reverse plays it backwards. Hit Preview to hear it.
+- Crate saves the flipped version as a new WAV a moment after you stop
+  adjusting. Drag the waveform into your DAW. The original stays untouched.
+- WAVs land in Documents\Crate Grabs, named with their BPM and key.
+- Click the BPM to copy it. "Play along with DAW" plays the beat in time with
+  your project without dragging it in.
+
+If grabs start failing: menu (three dots) > Update yt-dlp.
+
+Crate.exe is the same thing as a standalone app, handy outside a DAW.
+
+Only grab beats you're allowed to use. A free download isn't a license to release.
