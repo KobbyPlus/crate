@@ -2,11 +2,16 @@ name: Crate for FL Studio
 
 on:
   push:
+    branches:
+      - "**"
     paths:
       - "fl-plugin/**"
       - ".github/workflows/fl-plugin.yml"
     tags:
       - "fl-v*"
+  pull_request:
+    paths:
+      - "fl-plugin/**"
   workflow_dispatch:
 
 permissions:
