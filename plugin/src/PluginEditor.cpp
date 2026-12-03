@@ -8,7 +8,7 @@ using namespace theme;
 
 namespace
 {
-constexpr int kW = 820, kH = 632, kPad = 20;
+constexpr int kW = 820, kH = 640, kPad = 20;
 
 const juce::String dot1 = juce::String::fromUTF8 (" \xc2\xb7 ");
 const juce::String dot2 = juce::String::fromUTF8 ("  \xc2\xb7  ");
@@ -124,69 +124,67 @@ void Switch::paintButton (juce::Graphics& g, bool over, bool)
     g.drawText (getButtonText(), r.withTrimmedLeft (10.0f), juce::Justification::centredLeft);
 }
 
-// ================================================================== stepper
+// ================================================================== key / tempo boxes
 
-void Stepper::setValue (const juce::String& text, bool isChanged, bool isEnabled)
+namespace
 {
-    if (text == value && isChanged == changed && isEnabled == enabled) return;
-    value = text; changed = isChanged; enabled = isEnabled;
-    repaint();
+const juce::Colour keyAccent { 0xffC79BFF };   // the key letter, like Serato's coloured key
+const juce::Colour hotRed    { 0xffFF4A63 };
+
+void drawTriangle (juce::Graphics& g, juce::Rectangle<float> r, bool up)
+{
+    juce::Path p;
+    const auto c = r.getCentre();
+    const float w = 7.0f, h = 6.0f;
+    if (up) p.addTriangle (c.x - w, c.y + h * 0.5f, c.x + w, c.y + h * 0.5f, c.x, c.y - h * 0.5f);
+    else    p.addTriangle (c.x - w, c.y - h * 0.5f, c.x + w, c.y - h * 0.5f, c.x, c.y + h * 0.5f);
+    g.fillPath (p);
 }
+} // namespace
 
-int Stepper::zone (juce::Point<int> p) const
+void NudgeBox::paintBox (juce::Graphics& g, bool changed)
 {
-    const auto b = box();
-    if (p.x < b.getX() + 32) return -1;
-    if (p.x > b.getRight() - 32) return 1;
-    return 0;
-}
-
-void Stepper::paint (juce::Graphics& g)
-{
-    g.setColour (dim);
-    g.setFont (font (10.5f, Weight::semibold).withExtraKerningFactor (0.08f));
-    g.drawText (caption, getLocalBounds().removeFromTop (14), juce::Justification::centredLeft);
-
-    const auto b = box().toFloat().reduced (0.5f);
-    const auto mouse = getMouseXYRelative();
-    const bool over = isMouseOver() && enabled;
-
+    const auto b = getLocalBounds().toFloat().reduced (0.5f);
     g.setColour (ink2);
     g.fillRoundedRectangle (b, 10.0f);
-    g.setColour (changed ? red.withAlpha (0.75f) : (over ? line2.brighter (0.4f) : line2));
+    g.setColour (changed ? red.withAlpha (0.75f) : (isMouseOver() && live ? line2.brighter (0.4f) : line2));
     g.drawRoundedRectangle (b, 10.0f, changed ? 1.5f : 1.0f);
-
-    auto drawSign = [&] (juce::Rectangle<float> r, bool plus, bool hot)
-    {
-        g.setColour (hot ? ink3 : juce::Colours::transparentBlack);
-        g.fillRoundedRectangle (r.reduced (3.0f), 7.0f);
-        g.setColour (enabled ? (hot ? light : mute) : dim.withAlpha (0.5f));
-        const auto c = r.getCentre();
-        g.fillRoundedRectangle (juce::Rectangle<float> (10.0f, 2.0f).withCentre (c), 1.0f);
-        if (plus) g.fillRoundedRectangle (juce::Rectangle<float> (2.0f, 10.0f).withCentre (c), 1.0f);
-    };
-    drawSign (b.withWidth (32.0f), false, over && zone (mouse) == -1);
-    drawSign (b.withTrimmedLeft (b.getWidth() - 32.0f), true, over && zone (mouse) == 1);
-
-    g.setColour (! enabled ? dim : (changed ? light : mute));
-    g.setFont (font (15.0f, Weight::semibold));
-    g.drawFittedText (value, b.reduced (32.0f, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.8f);
 }
 
-void Stepper::mouseDown (const juce::MouseEvent& e)
+void NudgeBox::paintArrows (juce::Graphics& g)
+{
+    const auto a = arrowArea().toFloat();
+    const auto mouse = getMouseXYRelative().toFloat();
+    const bool over = isMouseOver() && live && a.contains (mouse);
+
+    g.setColour (line);
+    g.fillRect (a.withWidth (1.0f).withX (a.getX() - 2.0f));
+
+    auto top = a.withHeight (a.getHeight() * 0.5f), bottom = a.withTrimmedTop (a.getHeight() * 0.5f);
+    g.setColour (! live ? dim.withAlpha (0.4f) : (over && top.contains (mouse) ? light : red2));
+    drawTriangle (g, top, true);
+    g.setColour (! live ? dim.withAlpha (0.4f) : (over && bottom.contains (mouse) ? light : red2));
+    drawTriangle (g, bottom, false);
+}
+
+void NudgeBox::mouseDown (const juce::MouseEvent& e)
 {
     draggingValue = false;
     dragApplied = 0;
-    if (! enabled || ! box().contains (e.getPosition())) return;
+    if (clickHotspot (e.getPosition()) || ! live) return;
 
-    const int z = zone (e.getPosition());
-    if (z != 0 && onStep) onStep (z, e.mods.isShiftDown());
-    draggingValue = z == 0;
+    const auto a = arrowArea();
+    if (a.contains (e.getPosition()))
+    {
+        if (onStep) onStep (e.y < a.getCentreY() ? 1 : -1, e.mods.isShiftDown());
+        return;
+    }
+    draggingValue = true;
 }
 
-void Stepper::mouseDrag (const juce::MouseEvent& e)
+void NudgeBox::mouseDrag (const juce::MouseEvent& e)
 {
-    if (! draggingValue || ! enabled || ! onStep) return;
+    if (! draggingValue || ! live || ! onStep) return;
     const int steps = -e.getDistanceFromDragStartY() / 8;
     if (steps != dragApplied)
     {
@@ -195,25 +193,120 @@ void Stepper::mouseDrag (const juce::MouseEvent& e)
     }
 }
 
-void Stepper::mouseUp (const juce::MouseEvent&)
+void NudgeBox::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    draggingValue = false;
+    if (live && ! arrowArea().contains (e.getPosition()) && ! clickHotspot (e.getPosition()) && onReset)
+        onReset();
 }
 
-void Stepper::mouseDoubleClick (const juce::MouseEvent& e)
+void NudgeBox::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    if (enabled && zone (e.getPosition()) == 0 && onReset) onReset();
-}
-
-void Stepper::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
-{
-    if (! enabled || ! onStep) return;
+    if (! live || ! onStep) return;
     wheelAccum += w.deltaY;
     if (std::abs (wheelAccum) >= 0.1f)
     {
         onStep (wheelAccum > 0 ? 1 : -1, e.mods.isShiftDown());
         wheelAccum = 0.0f;
     }
+}
+
+// ---- KEY / DETUNE
+
+void KeyControl::set (const juce::String& k, const juce::String& sh, const juce::String& u, bool d, bool c, bool l)
+{
+    if (k == key && sh == shift && u == unit && d == detune && c == changed && l == linked) return;
+    key = k; shift = sh; unit = u; detune = d; changed = c; linked = l;
+    repaint();
+}
+
+bool KeyControl::clickHotspot (juce::Point<int> p)
+{
+    const auto l = labelArea();
+    if (! l.contains (p)) return false;
+    const bool wantDetune = p.y >= l.getCentreY();
+    if (wantDetune && linked) return true; // detune isn't available while key lock is off
+    if (onMode) onMode (wantDetune);
+    return true;
+}
+
+void KeyControl::paint (juce::Graphics& g)
+{
+    paintBox (g, changed);
+
+    // KEY over DETUNE; the one the arrows control is lit.
+    const auto l = labelArea();
+    g.setFont (font (12.5f, Weight::semibold).withExtraKerningFactor (0.06f));
+    g.setColour (! detune ? hotRed : dim);
+    g.drawText ("KEY", l.withHeight (l.getHeight() / 2), juce::Justification::centredLeft);
+    g.setColour (linked ? dim.withAlpha (0.45f) : (detune ? hotRed : dim));
+    g.drawText ("DETUNE", l.withTrimmedTop (l.getHeight() / 2), juce::Justification::centredLeft);
+
+    // The key you'll hear.
+    auto valueArea = getLocalBounds().withTrimmedLeft (86).withTrimmedRight (40);
+    g.setColour (keyAccent);
+    g.setFont (font (28.0f, Weight::extrabold));
+    g.drawText (key, valueArea.removeFromLeft (78), juce::Justification::centredLeft);
+
+    // How far it's shifted.
+    g.setColour (changed ? light : mute);
+    g.setFont (font (22.0f, Weight::semibold));
+    auto shiftArea = valueArea.withTrimmedBottom (12);
+    g.drawText (shift, shiftArea, juce::Justification::centredRight);
+    g.setColour (dim);
+    g.setFont (font (10.5f));
+    g.drawText (unit, valueArea.withTrimmedTop (valueArea.getHeight() - 18).withTrimmedBottom (4), juce::Justification::centredRight);
+
+    paintArrows (g);
+}
+
+// ---- TEMPO
+
+void TempoControl::set (const juce::String& b, const juce::String& s, bool c, bool sy, bool enabled)
+{
+    if (b == bpm && s == sub && c == changed && sy == synced && enabled == live) return;
+    bpm = b; sub = s; changed = c; synced = sy; live = enabled;
+    repaint();
+}
+
+bool TempoControl::clickHotspot (juce::Point<int> p)
+{
+    if (! live) return false;
+    if (syncArea().contains (p))   { if (onSync) onSync();     return true; }
+    if (doubleArea().contains (p)) { if (onDouble) onDouble(); return true; }
+    if (halfArea().contains (p))   { if (onHalf) onHalf();     return true; }
+    return false;
+}
+
+void TempoControl::paint (juce::Graphics& g)
+{
+    paintBox (g, changed);
+
+    auto valueArea = juce::Rectangle<int> (14, 0, 100, getHeight());
+    g.setColour (! live ? dim : (changed ? light : mute));
+    g.setFont (font (bpm.length() > 5 ? 22.0f : 28.0f, Weight::extrabold));
+    g.drawText (bpm, valueArea.withTrimmedBottom (14), juce::Justification::centredLeft);
+    g.setColour (dim);
+    g.setFont (font (10.5f));
+    g.drawText (sub, valueArea.withTrimmedTop (getHeight() - 20).withTrimmedBottom (4), juce::Justification::centredLeft);
+
+    paintArrows (g);
+
+    const auto mouse = getMouseXYRelative();
+    auto button = [&] (juce::Rectangle<int> r, const juce::String& text, bool lit, float size)
+    {
+        const bool over = isMouseOver() && live && r.contains (mouse);
+        const auto rf = r.toFloat().reduced (0.5f);
+        g.setColour (lit ? red : (over ? ink3.brighter (0.15f) : ink3));
+        g.fillRoundedRectangle (rf, 7.0f);
+        g.setColour (lit ? red2 : line2);
+        g.drawRoundedRectangle (rf, 7.0f, 1.0f);
+        g.setColour (! live ? dim : (lit ? juce::Colours::white : (over ? light : mute)));
+        g.setFont (font (size, Weight::semibold));
+        g.drawText (text, r, juce::Justification::centred);
+    };
+    button (syncArea(), "SYNC", synced, 13.5f);
+    button (doubleArea(), juce::String::fromUTF8 ("\xc3\x97" "2"), false, 11.5f);
+    button (halfArea(), juce::String::fromUTF8 ("\xc2\xbd"), false, 12.5f);
 }
 
 // ================================================================== tile
@@ -418,44 +511,54 @@ CrateEditor::CrateEditor (CrateProcessor& p) : juce::AudioProcessorEditor (p), p
     addChildComponent (showFileButton);
 
     // ---- Flip controls
-    keyStep.setTooltip ("Shift the key in semitones without changing the tempo. Drag up/down, scroll, or click -/+. Double-click to reset.");
-    keyStep.onStep = [this] (int d, bool)
+    keyControl.setTooltip ("KEY shifts the key in semitones without changing the tempo. Click DETUNE to fine tune in cents. "
+                           "Use the arrows, drag up/down or scroll. Double-click to reset.");
+    keyControl.onMode = [this] (bool detune) { detuneMode = detune; updateFlipControls(); };
+    keyControl.onStep = [this] (int d, bool fine)
     {
-        changeFlip ([d] (FlipSettings& f, double src)
+        const bool detune = detuneMode;
+        changeFlip ([d, fine, detune] (FlipSettings& f, double src)
         {
-            if (f.keyLock) f.semitones += d;
-            else if (src > 0) f.targetBpm = f.outputBpm (src) * std::pow (2.0, d / 12.0); // record mode: key and speed move together
+            if (! f.keyLock)
+            {
+                if (src > 0) f.targetBpm = f.outputBpm (src) * std::pow (2.0, d / 12.0); // record mode: key and speed move together
+            }
+            else if (detune)
+                f.cents += d * (fine ? 1 : 5);
+            else
+                f.semitones += d;
         });
     };
-    keyStep.onReset = [this] { changeFlip ([] (FlipSettings& f, double) { if (f.keyLock) f.semitones = 0; else f.targetBpm = 0; }); };
+    keyControl.onReset = [this]
+    {
+        const bool detune = detuneMode;
+        changeFlip ([detune] (FlipSettings& f, double)
+        {
+            if (! f.keyLock) f.targetBpm = 0;
+            else if (detune) f.cents = 0;
+            else f.semitones = 0;
+        });
+    };
 
-    fineStep.setTooltip ("Detune in cents (5 per step) to line the beat up with a sample that's slightly off. Double-click to reset.");
-    fineStep.onStep = [this] (int d, bool fine) { changeFlip ([d, fine] (FlipSettings& f, double) { f.cents += d * (fine ? 1 : 5); }); };
-    fineStep.onReset = [this] { changeFlip ([] (FlipSettings& f, double) { f.cents = 0; }); };
-
-    tempoStep.setTooltip ("Change the tempo without changing the key. Hold Shift for 0.1 BPM steps. Double-click to reset.");
-    tempoStep.onStep = [this] (int d, bool fine)
+    tempoControl.setTooltip ("Change the tempo without changing the key. Arrows, drag or scroll (Shift for 0.1 BPM). "
+                             "SYNC matches your project. Double-click the number to reset.");
+    tempoControl.onStep = [this] (int d, bool fine)
     {
         changeFlip ([d, fine] (FlipSettings& f, double src)
         {
             if (src <= 0) return;
             const double step = fine ? 0.1 : 1.0;
-            const double now = f.outputBpm (src);
-            f.targetBpm = std::round ((now + d * step) / step) * step;
+            f.targetBpm = std::round ((f.outputBpm (src) + d * step) / step) * step;
         });
     };
-    tempoStep.onReset = [this] { changeFlip ([] (FlipSettings& f, double) { f.targetBpm = 0; }); };
-
-    halfButton.setTooltip ("Half the tempo");
-    halfButton.onClick = [this] { changeFlip ([] (FlipSettings& f, double src) { if (src > 0) f.targetBpm = f.outputBpm (src) / 2.0; }); };
-    doubleButton.setTooltip ("Double the tempo");
-    doubleButton.onClick = [this] { changeFlip ([] (FlipSettings& f, double src) { if (src > 0) f.targetBpm = f.outputBpm (src) * 2.0; }); };
-    syncButton.setTooltip ("Match your project's tempo");
-    syncButton.onClick = [this]
+    tempoControl.onReset = [this] { changeFlip ([] (FlipSettings& f, double) { f.targetBpm = 0; }); };
+    tempoControl.onHalf = [this] { changeFlip ([] (FlipSettings& f, double src) { if (src > 0) f.targetBpm = f.outputBpm (src) / 2.0; }); };
+    tempoControl.onDouble = [this] { changeFlip ([] (FlipSettings& f, double src) { if (src > 0) f.targetBpm = f.outputBpm (src) * 2.0; }); };
+    tempoControl.onSync = [this]
     {
         const double host = proc.getHostBpm();
         if (host <= 0)
-            return proc.showMessage ("Your DAW hasn't sent a tempo yet. Press play once, then hit Sync.");
+            return proc.showMessage ("Your DAW hasn't sent a tempo yet. Press play once, then hit SYNC.");
         changeFlip ([host] (FlipSettings& f, double) { f.targetBpm = host; });
     };
 
@@ -472,10 +575,9 @@ CrateEditor::CrateEditor (CrateProcessor& p) : juce::AudioProcessorEditor (p), p
         changeFlip ([on] (FlipSettings& f, double) { f.reverse = on; });
     };
     resetButton.setTooltip ("Back to the original key and tempo");
-    resetButton.onClick = [this] { changeFlip ([] (FlipSettings& f, double) { f = FlipSettings(); }); };
+    resetButton.onClick = [this] { detuneMode = false; changeFlip ([] (FlipSettings& f, double) { f = FlipSettings(); }); };
 
-    for (juce::Component* c : { (juce::Component*) &keyStep, (juce::Component*) &fineStep, (juce::Component*) &tempoStep,
-                                (juce::Component*) &halfButton, (juce::Component*) &doubleButton, (juce::Component*) &syncButton,
+    for (juce::Component* c : { (juce::Component*) &keyControl, (juce::Component*) &tempoControl,
                                 (juce::Component*) &resetButton, (juce::Component*) &keyLockSwitch, (juce::Component*) &reverseSwitch })
         addChildComponent (c);
 
@@ -496,7 +598,7 @@ juce::Rectangle<int> CrateEditor::cardArea() const
 
 juce::Rectangle<int> CrateEditor::flipArea() const
 {
-    return { kPad, 384, getWidth() - 2 * kPad, 96 };
+    return { kPad, 384, getWidth() - 2 * kPad, 104 };
 }
 
 void CrateEditor::changeFlip (std::function<void (FlipSettings&, double)> edit)
@@ -522,36 +624,27 @@ void CrateEditor::resized()
         x += tileW + 10;
     }
 
-    // Flip panel: steppers on top, switches below.
+    // Flip panel: KEY / DETUNE and TEMPO boxes on top, switches below.
     {
         auto area = flipArea().reduced (14, 10);
-        auto row = area.removeFromTop (48);
-        keyStep.setBounds (row.removeFromLeft (150));
-        row.removeFromLeft (12);
-        fineStep.setBounds (row.removeFromLeft (140));
-        row.removeFromLeft (12);
-        tempoStep.setBounds (row.removeFromLeft (190));
-        row.removeFromLeft (8);
-        auto buttons = row.withTrimmedTop (16);
-        halfButton.setBounds (buttons.removeFromLeft (44));
-        buttons.removeFromLeft (6);
-        doubleButton.setBounds (buttons.removeFromLeft (44));
-        buttons.removeFromLeft (6);
-        syncButton.setBounds (buttons.removeFromLeft (62));
-        resetButton.setBounds (buttons.removeFromRight (74));
+        auto row = area.removeFromTop (56);
+        keyControl.setBounds (row.removeFromLeft (300));
+        row.removeFromLeft (14);
+        tempoControl.setBounds (row.removeFromLeft (298));
+        resetButton.setBounds (row.removeFromRight (86).withSizeKeepingCentre (86, 34));
 
-        area.removeFromTop (8);
-        auto row2 = area.removeFromTop (26);
+        area.removeFromTop (6);
+        auto row2 = area.removeFromTop (24);
         keyLockSwitch.setBounds (row2.removeFromLeft (120));
         row2.removeFromLeft (12);
         reverseSwitch.setBounds (row2.removeFromLeft (110));
     }
 
-    wave.setBounds (kPad, 492, w - 2 * kPad, 76);
+    wave.setBounds (kPad, 500, w - 2 * kPad, 76);
 
-    playButton.setBounds (kPad, 584, 36, 36);
-    followSwitch.setBounds (kPad + 128, 586, 230, 32);
-    showFileButton.setBounds (w - kPad - 112, 586, 112, 32);
+    playButton.setBounds (kPad, 592, 36, 36);
+    followSwitch.setBounds (kPad + 128, 594, 230, 32);
+    showFileButton.setBounds (w - kPad - 112, 594, 112, 32);
 }
 
 void CrateEditor::paint (juce::Graphics& g)
@@ -693,6 +786,9 @@ void CrateEditor::paint (juce::Graphics& g)
     g.drawText (snap.info.uploader, info.removeFromTop (22), juce::Justification::centredLeft);
 
     juce::StringArray details;
+    if (snap.analysis.hasKey() || snap.analysis.hasBpm())
+        details.add ("Original " + (snap.analysis.hasKey() ? Analyzer::keyShort (snap.analysis.key) : juce::String())
+                     + (snap.analysis.hasBpm() ? "  " + Analyzer::formatBpm (snap.sourceBpm()) + " BPM" : juce::String()));
     if (snap.info.durationSec > 0) details.add (formatTime (snap.info.durationSec));
     if (snap.info.sampleRate > 0) details.add (juce::String (snap.info.sampleRate / 1000.0, 1).replace (".0", "") + " kHz WAV");
     if (std::abs (snap.analysis.tuningCents) >= 15.0)
@@ -722,7 +818,7 @@ void CrateEditor::paint (juce::Graphics& g)
     // Bottom bar label.
     g.setColour (light);
     g.setFont (font (13.5f, Weight::semibold));
-    g.drawText (proc.isPreviewPlaying() ? "Stop" : "Preview", kPad + 46, 586, 70, 32, juce::Justification::centredLeft);
+    g.drawText (proc.isPreviewPlaying() ? "Stop" : "Preview", kPad + 46, 594, 70, 32, juce::Justification::centredLeft);
 
     // Flip panel background.
     {
@@ -737,7 +833,7 @@ void CrateEditor::paint (juce::Graphics& g)
         const auto hint = snap.flip.isNeutral (snap.sourceBpm()) ? juce::String ("Changes save to a new WAV automatically, ready to drag.")
                         : snap.editState == EditState::ready ? juce::String ("Flipped WAV ready. Drag the waveform.")
                         : juce::String ("Rendering the flipped WAV...");
-        g.drawText (hint, fa.toNearestInt().reduced (14, 10).removeFromBottom (26).withTrimmedLeft (260),
+        g.drawText (hint, fa.toNearestInt().reduced (14, 10).removeFromBottom (24).withTrimmedLeft (260),
                     juce::Justification::centredRight);
     }
 }
@@ -751,8 +847,7 @@ void CrateEditor::refresh()
     for (juce::Component* c : { (juce::Component*) &bpmTile, (juce::Component*) &keyTile, (juce::Component*) &camelotTile,
                                 (juce::Component*) &altTile, (juce::Component*) &wave, (juce::Component*) &playButton,
                                 (juce::Component*) &followSwitch, (juce::Component*) &showFileButton,
-                                (juce::Component*) &keyStep, (juce::Component*) &fineStep, (juce::Component*) &tempoStep,
-                                (juce::Component*) &halfButton, (juce::Component*) &doubleButton, (juce::Component*) &syncButton,
+                                (juce::Component*) &keyControl, (juce::Component*) &tempoControl,
                                 (juce::Component*) &resetButton, (juce::Component*) &keyLockSwitch, (juce::Component*) &reverseSwitch })
         c->setVisible (loaded);
 
@@ -845,8 +940,10 @@ void CrateEditor::refresh()
 void CrateEditor::updateFlipControls()
 {
     const auto& f = snap.flip;
+    const auto& a = snap.analysis;
     const double src = snap.sourceBpm();
     const bool haveTempo = src > 0;
+    if (! f.keyLock) detuneMode = false;
 
     auto signedText = [] (double v, int decimals)
     {
@@ -854,29 +951,33 @@ void CrateEditor::updateFlipControls()
         return (v > 0 ? "+" : "") + (decimals == 0 ? juce::String (juce::roundToInt (v)) : juce::String (v, decimals));
     };
 
-    if (f.keyLock)
-        keyStep.setValue (signedText (f.semitones, 0) + (f.semitones == 1 || f.semitones == -1 ? " semitone" : " semitones"), f.semitones != 0);
+    // KEY / DETUNE: the key you'll hear, and how far it moved.
+    const double semis = f.totalSemitones (src);
+    const auto keyText = a.hasKey() ? Analyzer::keyShort (shiftedKey (a.key, semis)) : juce::String ("--");
+    if (! f.keyLock)
+        keyControl.set (keyText, signedText (semis, 1), "linked to tempo", false, f.changesPitch (src), true);
+    else if (detuneMode)
+        keyControl.set (keyText, signedText (f.cents, 0), "cents", true, f.cents != 0 || f.semitones != 0, false);
     else
-        keyStep.setValue (signedText (f.totalSemitones (src), 1) + " (linked)", f.changesPitch (src), haveTempo);
+        keyControl.set (keyText, signedText (f.semitones, 0), std::abs (f.semitones) == 1 ? "semitone" : "semitones",
+                        false, f.semitones != 0 || f.cents != 0, false);
 
-    fineStep.setValue (f.keyLock ? signedText (f.cents, 0) + " cents" : juce::String ("linked"), f.keyLock && f.cents != 0, f.keyLock);
-
+    // TEMPO
     if (haveTempo)
     {
         const double out = std::round (f.outputBpm (src) * 10.0) / 10.0;
-        const double pct = (f.tempoRatio (src) - 1.0) * 100.0;
-        tempoStep.setValue (Analyzer::formatBpm (out) + " BPM" + (f.changesTempo (src) ? "  (" + signedText (pct, 1) + "%)" : juce::String()),
-                            f.changesTempo (src));
+        const double host = proc.getHostBpm();
+        const bool synced = host > 0 && std::abs (f.outputBpm (src) - host) < 0.05;
+        const auto sub = f.changesTempo (src) ? signedText ((f.tempoRatio (src) - 1.0) * 100.0, 1) + "%  from " + Analyzer::formatBpm (src)
+                                              : juce::String ("original tempo");
+        tempoControl.set (Analyzer::formatBpm (out), sub, f.changesTempo (src), synced, true);
     }
     else
     {
-        tempoStep.setValue ("No BPM found", false, false);
+        tempoControl.set ("--", "no BPM found", false, false, false);
     }
 
-    for (auto* b : { &halfButton, &doubleButton, &syncButton })
-        b->setEnabled (haveTempo);
     resetButton.setEnabled (! f.isNeutral (src) || f.cents != 0 || f.semitones != 0 || ! f.keyLock);
-
     keyLockSwitch.setToggleState (f.keyLock, juce::dontSendNotification);
     reverseSwitch.setToggleState (f.reverse, juce::dontSendNotification);
 }

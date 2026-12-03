@@ -12,11 +12,11 @@ A VST3 instrument (plus AU and a standalone app on Mac) in the same purple, blac
 - **WAV on disk:** saved to `Documents/Crate Grabs`, named like `Title [140 BPM F#m].wav`, so the clip name in your DAW tells you the tempo and key.
 - **BPM, key and Camelot:** its own detector, with the relative key and the Camelot neighbours that mix cleanly. If the beat is labelled the other way (70 vs 140), click the number you want in the Half / Double tile.
 - **Flip it:**
-  - **Key:** shift up or down in semitones without changing the tempo. **Fine tune** detunes in cents.
-  - **Tempo:** set any BPM without changing the key, or hit ½, ×2 or **Sync** to match your project.
+  - **KEY / DETUNE box:** shows the key you'll hear (like `Gm`) and how far it's shifted. KEY moves in semitones without changing the tempo; click DETUNE to fine tune in cents.
+  - **Tempo box:** set any BPM without changing the key, or hit ×2, ½ or **SYNC** to match your project.
   - **Key lock off:** plays like a record, so faster also means higher (key and tempo move together).
   - **Reverse.**
-  - Steppers work like Serato Sample's: click -/+, drag up and down, or scroll. Shift for fine steps, double-click to reset.
+  - Both boxes work like Serato Sample's: click the arrows, drag up and down, or scroll. Shift for fine steps, double-click to reset.
   - You hear every change live in Preview. A moment after you stop adjusting, Crate saves the flipped version as a new WAV (`Title (flip) [150 BPM Gm].wav`), and dragging the waveform hands your DAW that file. The original WAV is never changed.
 - **Play along with DAW:** the (flipped) beat follows your project's song position, so you can write over it without dragging it in. A MIDI note also plays it from the top.
 - **Remembers:** the loaded beat and its flip save with your project. Recent grabs live in the menu.

@@ -40,32 +40,72 @@ public:
     void paintButton (juce::Graphics&, bool over, bool down) override;
 };
 
-// A value you nudge with -/+, by dragging up and down, or the mouse wheel. Double-click resets.
-class Stepper : public juce::Component, public juce::SettableTooltipClient
+// A dark box with up/down arrows on the right, like Serato Sample's key and tempo boxes.
+// Click the arrows, drag up and down, or scroll to nudge (Shift = fine). Double-click resets.
+class NudgeBox : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    explicit Stepper (const juce::String& label) : caption (label) {}
-    void setValue (const juce::String& text, bool changed, bool enabled = true);
-    void paint (juce::Graphics&) override;
+    std::function<void (int delta, bool fine)> onStep;
+    std::function<void()> onReset;
+
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
-    void mouseUp (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override { draggingValue = false; }
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void mouseMove (const juce::MouseEvent&) override { repaint(); }
     void mouseExit (const juce::MouseEvent&) override { repaint(); }
 
-    std::function<void (int delta, bool fine)> onStep;
-    std::function<void()> onReset;
+protected:
+    virtual juce::Rectangle<int> arrowArea() const = 0;
+    virtual bool clickHotspot (juce::Point<int>) { return false; } // other buttons inside the box
+    void paintBox (juce::Graphics&, bool changed);
+    void paintArrows (juce::Graphics&);
+    bool live = true;
 
 private:
-    juce::Rectangle<int> box() const { return getLocalBounds().withTrimmedTop (16); }
-    int zone (juce::Point<int> p) const; // -1 minus, 0 value, +1 plus
-    juce::String caption, value;
-    bool changed = false, enabled = true;
     int dragApplied = 0;
     bool draggingValue = false;
     float wheelAccum = 0.0f;
+};
+
+// KEY / DETUNE: shows the key you'll hear (e.g. "Gm") and how far it's shifted.
+class KeyControl : public NudgeBox
+{
+public:
+    void set (const juce::String& keyText, const juce::String& shiftText, const juce::String& unitText,
+              bool detuneMode, bool changed, bool linked);
+    void paint (juce::Graphics&) override;
+
+    std::function<void (bool detune)> onMode;
+
+private:
+    juce::Rectangle<int> arrowArea() const override { return getLocalBounds().removeFromRight (34).reduced (0, 4); }
+    juce::Rectangle<int> labelArea() const { return getLocalBounds().withWidth (82).reduced (0, 8).withTrimmedLeft (14); }
+    bool clickHotspot (juce::Point<int>) override;
+
+    juce::String key, shift, unit;
+    bool detune = false, changed = false, linked = false;
+};
+
+// TEMPO: BPM with arrows, SYNC, x2 and 1/2.
+class TempoControl : public NudgeBox
+{
+public:
+    void set (const juce::String& bpmText, const juce::String& subText, bool changed, bool synced, bool enabled);
+    void paint (juce::Graphics&) override;
+
+    std::function<void()> onSync, onDouble, onHalf;
+
+private:
+    juce::Rectangle<int> arrowArea() const override { return { 118, 4, 30, getHeight() - 8 }; }
+    juce::Rectangle<int> syncArea() const { return { 160, (getHeight() - 32) / 2, 72, 32 }; }
+    juce::Rectangle<int> doubleArea() const { return { 240, 7, 44, (getHeight() - 18) / 2 }; }
+    juce::Rectangle<int> halfArea() const { return { 240, getHeight() / 2 + 2, 44, (getHeight() - 18) / 2 }; }
+    bool clickHotspot (juce::Point<int>) override;
+
+    juce::String bpm, sub;
+    bool changed = false, synced = false;
 };
 
 // One of the stat tiles (BPM, Key, Camelot, Half/Double).
@@ -145,9 +185,10 @@ private:
     Switch followSwitch { "Play along with DAW" };
     PillButton showFileButton { "Show file" };
 
-    Stepper keyStep { "KEY" }, fineStep { "FINE TUNE" }, tempoStep { "TEMPO" };
-    PillButton halfButton { juce::String::fromUTF8 ("\xc2\xbd") }, doubleButton { juce::String::fromUTF8 ("\xc3\x97" "2") },
-               syncButton { "Sync" }, resetButton { "Reset" };
+    KeyControl keyControl;
+    TempoControl tempoControl;
+    bool detuneMode = false;
+    PillButton resetButton { "Reset" };
     Switch keyLockSwitch { "Key lock" }, reverseSwitch { "Reverse" };
 
     Snapshot snap;
