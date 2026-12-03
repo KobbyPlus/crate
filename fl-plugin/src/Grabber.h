@@ -1,0 +1,50 @@
+#pragma once
+
+#include <juce_core/juce_core.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include "CrateTypes.h"
+
+namespace crate
+{
+
+// Runs one job at a time on a background thread:
+//   grab   - YouTube link -> WAV in "Crate Grabs" -> BPM/key
+//   reopen - load a WAV grabbed earlier (when a project reopens, or from Recent)
+//   update - "yt-dlp -U"
+class Grabber : private juce::Thread
+{
+public:
+    explicit Grabber (GrabSink& sink);
+    ~Grabber() override;
+
+    bool startGrab (const juce::String& url);
+    bool startReopen (const GrabInfo& info, const Analysis& analysis);
+    bool startUpdate();
+    void cancel();
+    void shutdown() { stopThread (8000); }   // cancel and wait; call before the sink goes away
+    bool isBusy() const { return isThreadRunning(); }
+
+    // Cleans up a pasted link. Returns an empty string if it doesn't look like a link.
+    static juce::String normaliseUrl (juce::String text);
+
+private:
+    enum class Mode { grab, reopen, update };
+
+    void run() override;
+    void runGrab();
+    void runReopen();
+    void runUpdate();
+
+    bool loadAudio (const juce::File& file, GrabResult& result, juce::String& error);
+    void fail (const juce::String& message);
+    static juce::String friendlyError (const juce::String& ytdlpError);
+
+    GrabSink& sink;
+    Mode mode = Mode::grab;
+    juce::String url;
+    GrabInfo reopenInfo;
+    Analysis reopenAnalysis;
+    juce::AudioFormatManager formats;
+};
+
+} // namespace crate

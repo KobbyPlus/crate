@@ -3,3 +3,6 @@
 node_modules/
 .wrangler/
 .dev.vars
+build/
+fl-plugin/build/
+__pycache__/

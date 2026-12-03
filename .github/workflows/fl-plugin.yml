@@ -1,0 +1,84 @@
+name: Crate for FL Studio
+
+on:
+  push:
+    paths:
+      - "fl-plugin/**"
+      - ".github/workflows/fl-plugin.yml"
+    tags:
+      - "fl-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            configure: ""
+          - name: macOS
+            os: macos-latest
+            configure: "-DCMAKE_OSX_ARCHITECTURES=\"arm64;x86_64\""
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Configure
+        run: cmake -S fl-plugin -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.configure }}
+
+      - name: Build plugin
+        run: cmake --build build --config Release --parallel 4 --target Crate_VST3 Crate_Standalone CrateAnalyze
+
+      - name: Build AU
+        if: runner.os == 'macOS'
+        run: cmake --build build --config Release --parallel 4 --target Crate_AU
+
+      - name: Check BPM and key detection
+        shell: bash
+        run: |
+          python -m pip install --quiet numpy scipy
+          ANALYZE=$(find build -type f \( -name "CrateAnalyze" -o -name "CrateAnalyze.exe" -o -name "crate-analyze" -o -name "crate-analyze.exe" \) | head -1)
+          python fl-plugin/tests/check_analyzer.py "$ANALYZE"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -Recurse build/Crate_artefacts/Release/VST3/Crate.vst3 dist/
+          Copy-Item build/Crate_artefacts/Release/Standalone/Crate.exe dist/
+          Copy-Item fl-plugin/INSTALL-WINDOWS.txt dist/
+          Compress-Archive -Path dist/* -DestinationPath Crate-FL-Windows.zip
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist
+          cp -R build/Crate_artefacts/Release/VST3/Crate.vst3 dist/
+          cp -R build/Crate_artefacts/Release/AU/Crate.component dist/
+          cp -R build/Crate_artefacts/Release/Standalone/Crate.app dist/
+          for b in dist/Crate.vst3 dist/Crate.component dist/Crate.app; do codesign --force --deep -s - "$b"; done
+          cp fl-plugin/INSTALL-MAC.txt dist/
+          (cd dist && zip -qry ../Crate-FL-macOS.zip .)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Crate-FL-${{ matrix.name }}
+          path: Crate-FL-*.zip
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/fl-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Crate-FL-*.zip

@@ -1,0 +1,11 @@
+CRATE FOR FL STUDIO (macOS)
+
+1. Copy Crate.vst3 to   ~/Library/Audio/Plug-Ins/VST3
+   and Crate.component to ~/Library/Audio/Plug-Ins/Components
+2. This build isn't notarized, so clear the download flag once in Terminal:
+      xattr -cr ~/Library/Audio/Plug-Ins/VST3/Crate.vst3 ~/Library/Audio/Plug-Ins/Components/Crate.component
+3. Crate needs FFmpeg. Install Homebrew (brew.sh), then:  brew install ffmpeg
+   (yt-dlp and Deno download themselves on the first grab.)
+4. In FL Studio: Options > Manage plugins > Find installed plugins.
+
+Only grab beats you're allowed to use. A free download isn't a license to release.

@@ -1,0 +1,25 @@
+CRATE FOR FL STUDIO (Windows)
+
+1. Copy the "Crate.vst3" folder into:
+      C:\Program Files\Common Files\VST3
+2. Open FL Studio. Options > Manage plugins > Find installed plugins.
+3. Star "Crate" so it shows in your list, then add it to the Channel Rack
+   (it's a generator, like a sampler).
+
+Using it
+- Copy a YouTube link, open Crate, hit Grab.
+- The first grab downloads three free helpers (yt-dlp, FFmpeg, Deno), about
+  160 MB, one time. They live in %APPDATA%\Crate\tools.
+- Drag the waveform into the Playlist. The WAV is saved in
+  Documents\Crate Grabs, named with its BPM and key.
+- Click the BPM to copy it. Click a number in Half / Double to switch.
+- Turn on "Play along with FL" to hear the beat follow FL's song position
+  without dragging it in. A note in the piano roll also plays it from the top.
+
+If grabs start failing: menu (three dots) > Update yt-dlp.
+Tip: add Documents\Crate Grabs to FL's browser
+(Options > File settings > Browser extra search folders).
+
+Crate.exe is the same thing as a standalone app, handy for grabbing outside FL.
+
+Only grab beats you're allowed to use. A free download isn't a license to release.
