@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "Tools.h"
+#include <limits>
 
 namespace crate
 {
@@ -53,10 +54,59 @@ RecentGrab fromXml (const juce::XmlElement& x)
 }
 } // namespace
 
-// ================================================================== flip renderer
+// ================================================================== renderer
 
-// Renders the flipped beat to a WAV in the background, a moment after the controls stop moving,
-// so the file is ready by the time you drag it into your DAW.
+namespace
+{
+juce::String stemTag (int mask)
+{
+    if (mask == FlipSettings::allStems) return {};
+    juce::StringArray on, off;
+    for (int i = 0; i < kNumStems; ++i)
+        ((mask >> i) & 1 ? on : off).add (juce::String (stemName (i)).toLowerCase());
+    if (on.isEmpty()) return "silent";
+    if (on.size() <= 2) return on.joinIntoString ("+") + " only";
+    return "no " + off.joinIntoString ("+");
+}
+
+juce::String fileTags (const FlipSettings& f, double sourceBpm, int key)
+{
+    juce::StringArray tags;
+    const double bpm = f.outputBpm (sourceBpm);
+    if (bpm > 0) tags.add (Analyzer::formatBpm (std::round (bpm * 10.0) / 10.0) + " BPM");
+    if (key >= 0) tags.add (Analyzer::keyShort (shiftedKey (key, f.totalSemitones (sourceBpm))));
+    if (f.reverse) tags.add ("rev");
+    auto s = tags.isEmpty() ? juce::String() : " [" + tags.joinIntoString (" ") + "]";
+    if (auto st = stemTag (f.stemMask); st.isNotEmpty()) s << " (" << st << ")";
+    return s;
+}
+
+juce::String baseTitle (const GrabInfo& info)
+{
+    auto title = info.title.isNotEmpty() ? info.title : info.audioFile.getFileNameWithoutExtension();
+    if (info.title.isEmpty() && title.endsWithChar (']'))
+        title = title.upToLastOccurrenceOf (" [", false, false);
+    title = juce::File::createLegalFileName (title).trim();
+    if (title.length() > 64) title = title.substring (0, 64).trim();
+    return title.isEmpty() ? juce::String ("Crate") : title;
+}
+
+bool writeWav (const juce::File& file, const juce::AudioBuffer<float>& buf, double rate)
+{
+    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+    if (! static_cast<juce::FileOutputStream*> (stream.get())->openedOk()) return false;
+    juce::WavAudioFormat wav;
+    auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (rate)
+                                                   .withNumChannels (buf.getNumChannels()).withBitsPerSample (24));
+    const bool ok = writer != nullptr && writer->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
+    writer.reset();
+    if (! ok) file.deleteFile();
+    return ok;
+}
+} // namespace
+
+// Renders in the background, a moment after the controls stop moving, so the files are ready
+// by the time you drag: the flip of the whole beat, and the recorded chop.
 class EditRenderer : private juce::Thread
 {
 public:
@@ -67,9 +117,12 @@ public:
         FlipSettings settings;
         GrabInfo info;
         int key = -1;
+        bool wantEdit = false;
+        ChopTake take;
+        bool quantize = true;
     };
 
-    explicit EditRenderer (CrateProcessor& p) : juce::Thread ("Crate flip renderer"), owner (p) { startThread(); }
+    explicit EditRenderer (CrateProcessor& p) : juce::Thread ("Crate renderer"), owner (p) { startThread(); }
     ~EditRenderer() override { stopThread (10000); }
 
     void request (Job j)
@@ -91,8 +144,7 @@ public:
         ++generation;
     }
 
-    // Same render, on the caller's thread (tests).
-    juce::File renderNow (const Job& j, juce::String& error) { return render (j, error, [] { return false; }); }
+    CrateProcessor::RenderResult renderNow (const Job& j) { return render (j, [] { return false; }); }
 
 private:
     static constexpr juce::uint32 kSettleMs = 450;
@@ -109,89 +161,74 @@ private:
                 if (hasJob)
                 {
                     const auto age = juce::Time::getMillisecondCounter() - requestedAt;
-                    if (age >= kSettleMs)
-                    {
-                        j = job;
-                        hasJob = false;
-                        gen = generation;
-                    }
-                    else
-                    {
-                        waitMs = (int) (kSettleMs - age);
-                    }
+                    if (age >= kSettleMs) { j = job; hasJob = false; gen = generation; }
+                    else waitMs = (int) (kSettleMs - age);
                 }
             }
-
             if (j.audio == nullptr)
             {
                 wait (waitMs);
                 continue;
             }
 
-            owner.editStarted();
-            juce::String error;
+            owner.renderStarted();
             auto stop = [this, gen] { return threadShouldExit() || generation.load() != gen; };
-            auto file = render (j, error, stop);
-
+            auto r = render (j, stop);
             if (stop())
             {
-                file.deleteFile();
+                r.editFile.deleteFile();
+                r.chopFile.deleteFile();
                 continue;
             }
-            owner.editFinished (j.settings, file, error);
+            owner.renderFinished (std::move (r));
         }
     }
 
-    juce::File render (const Job& j, juce::String& error, std::function<bool()> stop)
+    CrateProcessor::RenderResult render (const Job& j, std::function<bool()> stop)
     {
-        juce::AudioBuffer<float> out;
-        if (! renderFlip (*j.audio, j.rate, j.settings, j.sourceBpm, out, stop,
-                          [this] (float p) { owner.editProgress (p); }))
+        CrateProcessor::RenderResult r;
+        r.settings = j.settings;
+        r.takeId = j.take.id;
+        r.quantize = j.quantize;
+        r.rate = j.rate;
+        r.hadEdit = j.wantEdit;
+        r.hadChop = ! j.take.empty();
+
+        juce::AudioBuffer<float> processed;
+        if (! renderFlip (*j.audio, j.rate, j.settings, j.sourceBpm, processed, stop,
+                          [this] (float p) { owner.renderProgress (p * 0.9f); }))
         {
-            if (! stop()) error = "Couldn't render the flip.";
-            return {};
+            if (! stop()) r.error = "Couldn't render.";
+            return r;
         }
-
-        // Name it like the grabs: "Title (flip) [150 BPM Am].wav"
-        auto title = j.info.title.isNotEmpty() ? j.info.title : j.info.audioFile.getFileNameWithoutExtension();
-        if (j.info.title.isEmpty() && title.endsWithChar (']'))
-            title = title.upToLastOccurrenceOf (" [", false, false);
-        title = juce::File::createLegalFileName (title).trim();
-        if (title.length() > 70) title = title.substring (0, 70).trim();
-        if (title.isEmpty()) title = "Crate";
-
-        juce::StringArray tags;
-        const double bpm = j.settings.outputBpm (j.sourceBpm);
-        if (bpm > 0) tags.add (Analyzer::formatBpm (std::round (bpm * 10.0) / 10.0) + " BPM");
-        if (j.key >= 0) tags.add (Analyzer::keyShort (shiftedKey (j.key, j.settings.totalSemitones (j.sourceBpm))));
-        if (j.settings.reverse) tags.add ("rev");
 
         auto dir = Tools::grabsDir();
         dir.createDirectory();
-        auto file = dir.getNonexistentChildFile (title + " (flip)" + (tags.isEmpty() ? juce::String() : " [" + tags.joinIntoString (" ") + "]"),
-                                                 ".wav", true);
+        const auto title = baseTitle (j.info);
+        const auto tags = fileTags (j.settings, j.sourceBpm, j.key);
 
-        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
-        if (! static_cast<juce::FileOutputStream*> (stream.get())->openedOk())
+        if (j.wantEdit)
         {
-            error = "Couldn't write to " + dir.getFullPathName();
-            return {};
+            auto file = dir.getNonexistentChildFile (title + " (flip)" + tags, ".wav", true);
+            if (writeWav (file, processed, j.rate)) r.editFile = file;
+            else r.error = "Couldn't save the flipped WAV to " + dir.getFullPathName();
         }
 
-        juce::WavAudioFormat wav;
-        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions()
-                                                       .withSampleRate (j.rate)
-                                                       .withNumChannels (out.getNumChannels())
-                                                       .withBitsPerSample (24));
-        if (writer == nullptr || ! writer->writeFromAudioSampleBuffer (out, 0, out.getNumSamples()))
+        if (r.hadChop && ! stop())
         {
-            writer.reset();
-            file.deleteFile();
-            error = "Couldn't save the flipped WAV.";
-            return {};
+            auto chop = std::make_shared<juce::AudioBuffer<float>> (
+                assembleChop (processed, j.rate, j.settings.tempoRatio (j.sourceBpm), j.take, j.quantize, j.settings.outputBpm (j.sourceBpm)));
+            auto file = dir.getNonexistentChildFile (title + " (chop)" + tags, ".wav", true);
+            if (writeWav (file, *chop, j.rate))
+            {
+                r.chopFile = file;
+                r.chopAudio = chop;
+                r.chopPeaks = std::make_shared<const std::vector<float>> (computePeaks (*chop, 1400));
+            }
+            else r.error = "Couldn't save the chop to " + dir.getFullPathName();
         }
-        writer.reset();
-        return file;
+        owner.renderProgress (1.0f);
+        return r;
     }
 
     CrateProcessor& owner;
@@ -207,6 +244,8 @@ private:
 CrateProcessor::CrateProcessor()
     : juce::AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
+    for (auto& c : cues) c.store (-1.0);
+    recEvents.reserve (8192);
     renderer = std::make_unique<EditRenderer> (*this);
 }
 
@@ -247,6 +286,66 @@ void CrateProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
 // ------------------------------------------------------------------ audio
 
+double CrateProcessor::axisOf (double cueSeconds) const
+{
+    const double lenSec = audio != nullptr ? audio->getNumSamples() / audioRate : 0.0;
+    return audioFlip.reverse ? lenSec - cueSeconds : cueSeconds;
+}
+
+void CrateProcessor::handlePad (int pad, bool down, int sampleOffset)
+{
+    if (pad < 0 || pad >= kNumPads || audio == nullptr) return;
+    const auto mode = (PadMode) padMode.load();
+
+    auto record = [&] (const PadEvent& e)
+    {
+        const juce::SpinLock::ScopedTryLockType rl (recLock);
+        if (rl.isLocked() && recEvents.size() < recEvents.capacity())
+            recEvents.push_back (e);
+    };
+
+    if (down)
+    {
+        const double cue = cues[(size_t) pad].load();
+        if (cue < 0.0) return;
+
+        const double axis = axisOf (cue);
+        playPos = juce::jmax (0.0, axis * audioRate);
+        player.restart();
+        previewing.store (true);
+        chopPlaying.store (false);
+        midiNote = -1;
+        activePad.store (pad);
+
+        // One-shot plays on to the next chop point along the way it's playing.
+        padEndAxis = -1.0;
+        if (mode == PadMode::oneShot)
+            for (int i = 0; i < kNumPads; ++i)
+            {
+                const double c = cues[(size_t) i].load();
+                if (c < 0.0) continue;
+                const double a = axisOf (c);
+                if (a > axis + 0.01 && (padEndAxis < 0.0 || a < padEndAxis)) padEndAxis = a;
+            }
+
+        const int rs = recordState.load();
+        if (rs == (int) RecordState::armed)
+        {
+            recordState.store ((int) RecordState::recording); // the take starts on the first hit
+            recClock = -sampleOffset;
+        }
+        if (recordState.load() == (int) RecordState::recording)
+            record ({ (double) (recClock + sampleOffset) / hostRate, pad, true, axis, padEndAxis });
+    }
+    else if (activePad.load() == pad && mode == PadMode::hold)
+    {
+        previewing.store (false);
+        activePad.store (-1);
+        if (recordState.load() == (int) RecordState::recording)
+            record ({ (double) (recClock + sampleOffset) / hostRate, pad, false, 0.0, -1.0 });
+    }
+}
+
 void CrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
@@ -265,27 +364,12 @@ void CrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     }
     hostPlaying.store (playing);
 
-    // A note in the piano roll plays the beat from the top; letting go stops it.
-    for (const auto m : midi)
-    {
-        const auto msg = m.getMessage();
-        if (msg.isNoteOn())
-        {
-            pendingSeek.store (0.0);
-            previewing.store (true);
-            midiNote = msg.getNoteNumber();
-        }
-        else if ((msg.isNoteOff() && msg.getNoteNumber() == midiNote) || msg.isAllNotesOff() || msg.isAllSoundOff())
-        {
-            previewing.store (false);
-            midiNote = -1;
-        }
-    }
-    midi.clear();
-
     const juce::SpinLock::ScopedTryLockType lock (audioLock);
-    if (! lock.isLocked() || audio == nullptr || audio->getNumSamples() < 2)
+    if (! lock.isLocked())
+    {
+        midi.clear();
         return;
+    }
 
     {
         const juce::SpinLock::ScopedTryLockType fl (flipLock);
@@ -293,6 +377,85 @@ void CrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
             audioFlip = flip;
     }
     const double srcBpm = audioSourceBpm.load();
+
+    if (restartPlayer.exchange (false))
+        player.restart();
+
+    // Pads from the UI.
+    {
+        const auto scope = padFifo.read (padFifo.getNumReady());
+        for (int i = 0; i < scope.blockSize1; ++i) handlePad (padQueue[(size_t) (scope.startIndex1 + i)].first, padQueue[(size_t) (scope.startIndex1 + i)].second, 0);
+        for (int i = 0; i < scope.blockSize2; ++i) handlePad (padQueue[(size_t) (scope.startIndex2 + i)].first, padQueue[(size_t) (scope.startIndex2 + i)].second, 0);
+    }
+
+    // MIDI: C3 and up (notes 48-63) play pads 1-16, anything else plays the beat from the top.
+    for (const auto m : midi)
+    {
+        const auto msg = m.getMessage();
+        const int note = msg.getNoteNumber();
+        const bool isPadNote = note >= 48 && note < 48 + kNumPads;
+        if (msg.isNoteOn())
+        {
+            if (isPadNote) handlePad (note - 48, true, m.samplePosition);
+            else
+            {
+                pendingSeek.store (0.0);
+                previewing.store (true);
+                chopPlaying.store (false);
+                activePad.store (-1);
+                midiNote = note;
+            }
+        }
+        else if (msg.isNoteOff())
+        {
+            if (isPadNote) handlePad (note - 48, false, m.samplePosition);
+            else if (note == midiNote) { previewing.store (false); midiNote = -1; }
+        }
+        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+        {
+            previewing.store (false);
+            activePad.store (-1);
+            midiNote = -1;
+        }
+    }
+    midi.clear();
+
+    if (recordState.load() == (int) RecordState::recording)
+    {
+        recClock += buffer.getNumSamples();
+        recSeconds.store ((double) recClock / hostRate);
+    }
+
+    // Playing back the recorded chop.
+    if (chopPlaying.load())
+    {
+        if (chopAudio == nullptr || chopAudio->getNumSamples() < 2)
+        {
+            chopPlaying.store (false);
+        }
+        else
+        {
+            const auto& c = *chopAudio;
+            const double step = chopRate / hostRate;
+            for (int i = 0; i < buffer.getNumSamples(); ++i)
+            {
+                if (chopPos >= c.getNumSamples() - 1) { chopPlaying.store (false); chopPos = 0.0; break; }
+                const int idx = (int) chopPos;
+                const float frac = (float) (chopPos - idx);
+                for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+                {
+                    const float* s = c.getReadPointer (juce::jmin (ch, c.getNumChannels() - 1));
+                    buffer.setSample (ch, i, s[idx] + (s[idx + 1] - s[idx]) * frac);
+                }
+                chopPos += step;
+            }
+            uiChopPos.store (chopPos / c.getNumSamples());
+            return;
+        }
+    }
+
+    if (audio == nullptr || audio->getNumSamples() < 2)
+        return;
 
     const auto& src = *audio;
     const int len = src.getNumSamples();
@@ -312,7 +475,7 @@ void CrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         player.restart();
     }
 
-    const bool follow = followHost.load() && playing && hostSeconds >= 0.0;
+    const bool follow = followHost.load() && playing && hostSeconds >= 0.0 && activePad.load() < 0;
     if (follow)
     {
         // Where the beat should be at this point of the song, at the flipped tempo.
@@ -343,11 +506,23 @@ void CrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         const int n = juce::jmin (maxBlock, total - start);
         juce::AudioBuffer<float> view (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), start, n);
         more = player.render (src, audioRate, audioFlip, srcBpm, view, n, playPos);
+
+        // A one-shot pad stops at the next chop point.
+        if (activePad.load() >= 0 && padEndAxis >= 0.0 && playPos / audioRate >= padEndAxis)
+        {
+            for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+                buffer.clear (ch, start + n, total - (start + n));
+            previewing.store (false);
+            activePad.store (-1);
+            more = true;
+            break;
+        }
     }
 
     if (! more && ! follow)
     {
         previewing.store (false);
+        activePad.store (-1);
         playPos = 0.0;
         player.restart();
     }
@@ -364,6 +539,8 @@ void CrateProcessor::setStatus (Stage stage, float progress, const juce::String&
         status.stage = stage;
         status.progress = progress;
         status.message = message;
+        if (stage == Stage::error && stemsState == StemsState::working)
+            stemsState = StemsState::failed;
     }
     bump();
 }
@@ -381,6 +558,8 @@ void CrateProcessor::showMessage (const juce::String& message)
 void CrateProcessor::grabFinished (GrabResult result)
 {
     previewing.store (false);
+    chopPlaying.store (false);
+    activePad.store (-1);
 
     std::shared_ptr<juce::AudioBuffer<float>> old;
     {
@@ -400,40 +579,69 @@ void CrateProcessor::grabFinished (GrabResult result)
         if (! (sameAsBefore && shownBpm > 0.0))
             shownBpm = analysis.bpm;
         peaks = result.peaks;
-        status.stage = Stage::ready;
-        status.progress = 1.0f;
-        status.message = result.isNewGrab ? "Saved to Crate Grabs. Drag the waveform into your project."
-                                          : "Loaded. Drag the waveform into your project.";
+        originalAudio = result.audio;
+        originalRate = audioRate;
+        originalPeaks = result.peaks;
+        stemSet = StemSet();
+        stemsState = StemsState::none;
         audioSourceBpm.store (shownBpm > 0 ? shownBpm : analysis.bpm);
     }
 
     if (restoringState)
     {
-        // Reopening a project: keep its flip, and reuse the WAV it rendered (the project may point at it).
+        // Reopening a project: keep its flip, pads and chop, and reuse the WAVs it rendered
+        // (the project may point at them).
         restoringState = false;
-        if (restoredEditFile.existsAsFile())
         {
             const juce::ScopedLock sl (stateLock);
-            editFile = restoredEditFile;
-            editSettings = getFlip();
-            editState = EditState::ready;
-            editDragged = true;
+            if (restoredEditFile.existsAsFile())
+            {
+                editFile = restoredEditFile;
+                editSettings = getFlip();
+                editState = EditState::ready;
+                editDragged = true;
+            }
+            if (restoredChopFile.existsAsFile() && ! take.empty())
+            {
+                chopFile = restoredChopFile;
+                chopSettings = getFlip();
+                chopTakeId = take.id;
+                chopQuantize = quantize;
+                chopState = EditState::ready;
+                chopDragged = true;
+            }
         }
-        else
-        {
-            requestEdit();
-        }
-        restoredEditFile = juce::File();
+        restoredEditFile = restoredChopFile = juce::File();
+        requestRender(); // fills in whatever is missing (it skips what's already there)
     }
     else
     {
-        // A different beat: start from an untouched flip.
+        // A different beat: untouched flip, fresh pads, no take.
         renderer->cancel();
         dropEdit (true);
-        const juce::SpinLock::ScopedLockType fl (flipLock);
-        flip = FlipSettings();
+        dropChop (true);
+        {
+            const juce::SpinLock::ScopedLockType fl (flipLock);
+            flip = FlipSettings();
+        }
+        {
+            const juce::ScopedLock sl (stateLock);
+            take = ChopTake();
+        }
+        restoredCues = false;
     }
 
+    if (! restoredCues)
+        findChops (analysis.bpm > 0 ? ChopMode::bars : ChopMode::transients);
+    restoredCues = false;
+
+    {
+        const juce::ScopedLock sl (stateLock);
+        status.stage = Stage::ready;
+        status.progress = 1.0f;
+        status.message = result.isNewGrab ? "Saved to Crate Grabs. Drag the waveform into your project."
+                                          : "Loaded. Drag the waveform into your project.";
+    }
     addToRecent (result.info, result.analysis);
     uiPlayPos.store (0.0);
     bump();
@@ -467,7 +675,16 @@ void CrateProcessor::reinstallHelpers()
     if (grabber.isBusy())
         return showMessage ("Hang on, Crate is busy.");
 
+    // Keep the stems model: it's big and doesn't go stale.
+    auto model = Tools::stemsModelFile();
+    auto keep = Tools::crateDir().getChildFile ("stems-model.keep");
+    if (model.existsAsFile()) model.moveFileTo (keep);
     Tools::toolsDir().deleteRecursively();
+    if (keep.existsAsFile())
+    {
+        Tools::toolsDir().createDirectory();
+        keep.moveFileTo (model);
+    }
     setStatus (Stage::idle, 0.0f, "Helpers removed. Crate will download fresh copies on your next grab.");
 }
 
@@ -475,6 +692,216 @@ void CrateProcessor::reopen (const RecentGrab& item)
 {
     if (! grabber.startReopen (item.info, item.analysis))
         showMessage ("Hang on, Crate is busy.");
+}
+
+// ------------------------------------------------------------------ stems
+
+void CrateProcessor::splitStems()
+{
+    juce::File source;
+    {
+        const juce::ScopedLock sl (stateLock);
+        source = info.audioFile;
+        if (stemsState == StemsState::ready) return;
+    }
+    if (! source.existsAsFile())
+        return showMessage ("Grab a beat first.");
+
+    if (grabber.startStems (source))
+    {
+        {
+            const juce::ScopedLock sl (stateLock);
+            stemsState = StemsState::working;
+        }
+        bump();
+    }
+    else
+        showMessage ("Hang on, Crate is busy.");
+}
+
+void CrateProcessor::stemsFinished (StemSet set)
+{
+    {
+        const juce::ScopedLock sl (stateLock);
+        if (set.source != info.audioFile) return; // a different beat was loaded meanwhile
+        stemSet = std::move (set);
+        stemsState = StemsState::ready;
+        status.stage = Stage::ready;
+        status.progress = 1.0f;
+        status.message = "Stems ready. Click a stem to mute it, right-click to solo it.";
+    }
+    applyStemMix();
+    requestRender();
+    bump();
+}
+
+void CrateProcessor::applyStemMix()
+{
+    const int mask = getFlip().stemMask;
+
+    std::shared_ptr<juce::AudioBuffer<float>> next;
+    std::shared_ptr<const std::vector<float>> nextPeaks;
+    double nextRate = 44100.0;
+    {
+        const juce::ScopedLock sl (stateLock);
+        if (mask == FlipSettings::allStems || ! stemSet.valid())
+        {
+            next = originalAudio;
+            nextRate = originalRate;
+            nextPeaks = originalPeaks;
+        }
+        else
+        {
+            int len = std::numeric_limits<int>::max();
+            for (const auto& s : stemSet.stems) len = juce::jmin (len, s->getNumSamples());
+            next = std::make_shared<juce::AudioBuffer<float>> (2, juce::jmax (1, len));
+            next->clear();
+            for (int i = 0; i < kNumStems; ++i)
+                if ((mask >> i) & 1)
+                    for (int ch = 0; ch < 2; ++ch)
+                        next->addFrom (ch, 0, *stemSet.stems[(size_t) i], ch, 0, len);
+            nextRate = stemSet.rate;
+            nextPeaks = std::make_shared<const std::vector<float>> (computePeaks (*next, 1400));
+        }
+        peaks = nextPeaks;
+    }
+
+    std::shared_ptr<juce::AudioBuffer<float>> old;
+    {
+        const juce::SpinLock::ScopedLockType sl (audioLock);
+        if (audio == next) return;
+        playPos = playPos * nextRate / audioRate;  // same moment, new sample rate
+        old = std::move (audio);
+        audio = next;
+        audioRate = nextRate;
+        restartPlayer.store (true);
+    }
+    old.reset();
+}
+
+// ------------------------------------------------------------------ pads
+
+void CrateProcessor::padPressed (int pad, bool down)
+{
+    const auto scope = padFifo.write (1);
+    if (scope.blockSize1 > 0) padQueue[(size_t) scope.startIndex1] = { pad, down };
+    else if (scope.blockSize2 > 0) padQueue[(size_t) scope.startIndex2] = { pad, down };
+    bump();
+}
+
+void CrateProcessor::setCue (int pad, double seconds)
+{
+    if (pad < 0 || pad >= kNumPads) return;
+    cues[(size_t) pad].store (seconds);
+    bump();
+}
+
+void CrateProcessor::findChops (ChopMode mode)
+{
+    std::shared_ptr<juce::AudioBuffer<float>> a;
+    double rate;
+    {
+        const juce::SpinLock::ScopedLockType sl (audioLock);
+        a = audio;
+        rate = audioRate;
+    }
+    if (a == nullptr) return;
+    double bpm;
+    {
+        const juce::ScopedLock sl (stateLock);
+        bpm = shownBpm > 0 ? shownBpm : analysis.bpm;
+    }
+    const auto points = findChopPoints (*a, rate, bpm, mode);
+    for (int i = 0; i < kNumPads; ++i)
+        cues[(size_t) i].store (points[(size_t) i]);
+    bump();
+}
+
+// ------------------------------------------------------------------ recording
+
+void CrateProcessor::toggleRecord()
+{
+    const auto rs = (RecordState) recordState.load();
+    if (rs == RecordState::off)
+    {
+        {
+            const juce::SpinLock::ScopedLockType rl (recLock);
+            recEvents.clear();
+        }
+        recSeconds.store (0.0);
+        recordState.store ((int) RecordState::armed);
+        showMessage ("Recording starts on your first pad hit.");
+        bump();
+        return;
+    }
+
+    recordState.store ((int) RecordState::off);
+    if (rs == RecordState::armed)
+    {
+        showMessage ("Nothing recorded.");
+        bump();
+        return;
+    }
+
+    ChopTake t;
+    {
+        const juce::SpinLock::ScopedLockType rl (recLock);
+        t.events = recEvents;
+    }
+    t.length = recSeconds.load();
+    t.id = nextTakeId++;
+    if (t.empty())
+    {
+        showMessage ("Nothing recorded.");
+        bump();
+        return;
+    }
+
+    {
+        const juce::ScopedLock sl (stateLock);
+        take = std::move (t);
+    }
+    dropChop (true);
+    requestRender();
+    showMessage ("Rendering your chop...");
+    bump();
+}
+
+void CrateProcessor::setQuantize (bool q)
+{
+    {
+        const juce::ScopedLock sl (stateLock);
+        quantize = q;
+    }
+    requestRender();
+    bump();
+}
+
+void CrateProcessor::clearTake()
+{
+    {
+        const juce::ScopedLock sl (stateLock);
+        take = ChopTake();
+    }
+    chopPlaying.store (false);
+    dropChop (true);
+    requestRender();
+    bump();
+}
+
+void CrateProcessor::setChopPlaying (bool shouldPlay)
+{
+    if (shouldPlay)
+    {
+        {
+            const juce::SpinLock::ScopedLockType sl (audioLock);
+            chopPos = 0.0;
+        }
+        previewing.store (false);
+        activePad.store (-1);
+    }
+    chopPlaying.store (shouldPlay);
+    bump();
 }
 
 // ------------------------------------------------------------------ recent
@@ -507,15 +934,33 @@ void CrateProcessor::addToRecent (const GrabInfo& i, const Analysis& a)
 Snapshot CrateProcessor::snapshot() const
 {
     Snapshot s;
-    const juce::ScopedLock sl (stateLock);
-    s.status = status;
-    s.info = info;
-    s.analysis = analysis;
-    s.shownBpm = shownBpm;
-    s.peaks = peaks;
-    s.editState = editState;
-    s.editProgress = editProgressValue;
-    s.editFile = editFile;
+    {
+        const juce::ScopedLock sl (stateLock);
+        s.status = status;
+        s.info = info;
+        s.analysis = analysis;
+        s.shownBpm = shownBpm;
+        s.peaks = peaks;
+        s.editState = editState;
+        s.editProgress = renderProgressValue;
+        s.editFile = editFile;
+        s.stemsState = stemsState;
+        s.quantize = quantize;
+        s.hasTake = ! take.empty();
+        s.chopState = chopState;
+        s.chopFile = chopFile;
+        s.chopPeaks = chopPeaks;
+    }
+    {
+        const juce::SpinLock::ScopedLockType sl (audioLock);
+        s.lengthSeconds = audio != nullptr ? audio->getNumSamples() / audioRate : 0.0;
+        s.chopSeconds = chopAudio != nullptr ? chopAudio->getNumSamples() / chopRate : 0.0;
+    }
+    for (int i = 0; i < kNumPads; ++i) s.cues[(size_t) i] = cues[(size_t) i].load();
+    s.padMode = (PadMode) padMode.load();
+    s.activePad = activePad.load();
+    s.recordState = (RecordState) recordState.load();
+    s.recordSeconds = recSeconds.load();
     s.version = version.load();
     s.flip = getFlip();
     return s;
@@ -523,7 +968,9 @@ Snapshot CrateProcessor::snapshot() const
 
 void CrateProcessor::setPreviewPlaying (bool shouldPlay)
 {
+    if (shouldPlay) chopPlaying.store (false);
     previewing.store (shouldPlay);
+    activePad.store (-1);
     midiNote = -1;
     bump();
 }
@@ -572,6 +1019,7 @@ void CrateProcessor::setFlip (const FlipSettings& wanted)
     auto f = wanted;
     f.semitones = juce::jlimit (-12, 12, f.semitones);
     f.cents = juce::jlimit (-50, 50, f.cents);
+    f.stemMask &= FlipSettings::allStems;
 
     double src = 0.0;
     {
@@ -586,11 +1034,16 @@ void CrateProcessor::setFlip (const FlipSettings& wanted)
         if (std::abs (f.targetBpm - src) < 1e-6) f.targetBpm = 0.0;
     }
 
+    int oldMask;
     {
         const juce::SpinLock::ScopedLockType fl (flipLock);
+        oldMask = flip.stemMask;
         flip = f;
     }
-    requestEdit();
+    if (oldMask != f.stemMask)
+        applyStemMix();
+
+    requestRender();
     bump();
 }
 
@@ -602,23 +1055,46 @@ void CrateProcessor::dropEdit (bool deleteFileIfUnused)
     editFile = juce::File();
     editDragged = false;
     editState = EditState::none;
-    editProgressValue = 0.0f;
 }
 
-void CrateProcessor::requestEdit()
+void CrateProcessor::dropChop (bool deleteFileIfUnused)
+{
+    {
+        const juce::ScopedLock sl (stateLock);
+        if (deleteFileIfUnused && ! chopDragged && chopFile.existsAsFile())
+            chopFile.deleteFile();
+        chopFile = juce::File();
+        chopDragged = false;
+        chopState = EditState::none;
+        chopPeaks = nullptr;
+    }
+    chopPlaying.store (false);
+    std::shared_ptr<juce::AudioBuffer<float>> old;
+    {
+        const juce::SpinLock::ScopedLockType sl (audioLock);
+        old = std::move (chopAudio);
+        chopPos = 0.0;
+    }
+}
+
+void CrateProcessor::requestRender()
 {
     const auto f = getFlip();
 
     EditRenderer::Job job;
+    bool editCurrent = false, chopCurrent = false;
     {
         const juce::ScopedLock sl (stateLock);
         job.sourceBpm = shownBpm > 0 ? shownBpm : analysis.bpm;
         job.info = info;
         job.key = analysis.key;
         job.settings = f;
+        job.take = take;
+        job.quantize = quantize;
 
-        if (editState == EditState::ready && editSettings.sameAs (f) && editFile.existsAsFile())
-            return;
+        editCurrent = editState == EditState::ready && editSettings.sameAs (f) && editFile.existsAsFile();
+        chopCurrent = chopState == EditState::ready && chopSettings.sameAs (f) && chopTakeId == take.id
+                      && chopQuantize == quantize && chopFile.existsAsFile();
     }
     {
         const juce::SpinLock::ScopedLockType sl (audioLock);
@@ -626,8 +1102,18 @@ void CrateProcessor::requestEdit()
         job.rate = audioRate;
     }
 
-    dropEdit (true);
-    if (job.audio == nullptr || f.isNeutral (job.sourceBpm))
+    const bool needEdit = ! f.isNeutral (job.sourceBpm);
+    const bool needChop = ! job.take.empty();
+
+    if (! needEdit) dropEdit (true);
+    else if (! editCurrent) dropEdit (true);
+    if (! needChop) dropChop (true);
+    else if (! chopCurrent) dropChop (true);
+
+    job.wantEdit = needEdit && ! editCurrent;
+    if (! (needChop && ! chopCurrent)) job.take = ChopTake();
+
+    if (job.audio == nullptr || (! job.wantEdit && job.take.empty()))
     {
         renderer->cancel();
         return;
@@ -635,52 +1121,87 @@ void CrateProcessor::requestEdit()
 
     {
         const juce::ScopedLock sl (stateLock);
-        editState = EditState::waiting;
+        if (job.wantEdit) editState = EditState::waiting;
+        if (! job.take.empty()) chopState = EditState::waiting;
     }
     renderer->request (std::move (job));
 }
 
-void CrateProcessor::editStarted()
+void CrateProcessor::renderStarted()
 {
     {
         const juce::ScopedLock sl (stateLock);
-        editState = EditState::rendering;
-        editProgressValue = 0.0f;
+        if (editState == EditState::waiting) editState = EditState::rendering;
+        if (chopState == EditState::waiting) chopState = EditState::rendering;
+        renderProgressValue = 0.0f;
     }
     bump();
 }
 
-void CrateProcessor::editProgress (float p)
+void CrateProcessor::renderProgress (float p)
 {
     {
         const juce::ScopedLock sl (stateLock);
-        editProgressValue = p;
+        renderProgressValue = p;
     }
     bump();
 }
 
-void CrateProcessor::editFinished (const FlipSettings& settings, const juce::File& file, const juce::String& error)
+void CrateProcessor::renderFinished (RenderResult r)
 {
+    const auto f = getFlip();
     {
         const juce::ScopedLock sl (stateLock);
-        if (! settings.sameAs (getFlip()))
+        if (! r.settings.sameAs (f))
         {
-            file.deleteFile(); // the knobs moved on while we were rendering
+            // The knobs moved on while we were rendering.
+            r.editFile.deleteFile();
+            r.chopFile.deleteFile();
             return;
         }
-        if (file.existsAsFile())
+
+        if (r.hadEdit)
         {
-            editFile = file;
-            editSettings = settings;
-            editDragged = false;
-            editState = EditState::ready;
+            if (r.editFile.existsAsFile())
+            {
+                editFile = r.editFile;
+                editSettings = r.settings;
+                editDragged = false;
+                editState = EditState::ready;
+            }
+            else editState = EditState::failed;
         }
-        else
+
+        if (r.hadChop)
         {
-            editState = EditState::failed;
-            if (! status.busy()) status.message = error.isNotEmpty() ? error : "Couldn't render the flip.";
+            if (r.takeId != take.id || r.quantize != quantize)
+                r.chopFile.deleteFile();
+            else if (r.chopFile.existsAsFile())
+            {
+                chopFile = r.chopFile;
+                chopSettings = r.settings;
+                chopTakeId = r.takeId;
+                chopQuantize = r.quantize;
+                chopDragged = false;
+                chopState = EditState::ready;
+                chopPeaks = r.chopPeaks;
+                if (! status.busy()) status.message = "Chop ready. Drag it from the CHOP lane.";
+            }
+            else chopState = EditState::failed;
         }
+
+        if (r.error.isNotEmpty() && ! status.busy())
+            status.message = r.error;
     }
+
+    if (r.chopAudio != nullptr)
+    {
+        const juce::SpinLock::ScopedLockType sl (audioLock);
+        std::swap (chopAudio, r.chopAudio);
+        chopRate = r.rate;
+        chopPos = 0.0;
+    }
+    r.chopAudio.reset();
     bump();
 }
 
@@ -703,14 +1224,33 @@ juce::File CrateProcessor::getDragFile()
     return {};
 }
 
-juce::File CrateProcessor::renderEditNow()
+juce::File CrateProcessor::getChopDragFile()
 {
+    {
+        const juce::ScopedLock sl (stateLock);
+        if (chopState == EditState::ready && chopFile.existsAsFile())
+        {
+            chopDragged = true;
+            return chopFile;
+        }
+        if (take.empty())
+            return {};
+    }
+    showMessage ("Still rendering your chop. Try the drag again in a second.");
+    return {};
+}
+
+void CrateProcessor::renderNow()
+{
+    requestRender();
     EditRenderer::Job job;
     {
         const juce::ScopedLock sl (stateLock);
         job.sourceBpm = shownBpm > 0 ? shownBpm : analysis.bpm;
         job.info = info;
         job.key = analysis.key;
+        job.take = take;
+        job.quantize = quantize;
     }
     {
         const juce::SpinLock::ScopedLockType sl (audioLock);
@@ -718,13 +1258,12 @@ juce::File CrateProcessor::renderEditNow()
         job.rate = audioRate;
     }
     job.settings = getFlip();
-    if (job.audio == nullptr) return {};
+    job.wantEdit = ! job.settings.isNeutral (job.sourceBpm);
+    if (job.audio == nullptr) return;
 
     renderer->cancel();
-    juce::String error;
-    auto file = renderer->renderNow (job, error);
-    editFinished (job.settings, file, error);
-    return file;
+    auto r = renderer->renderNow (job);
+    renderFinished (std::move (r));
 }
 
 // ------------------------------------------------------------------ state
@@ -732,16 +1271,41 @@ juce::File CrateProcessor::renderEditNow()
 void CrateProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::XmlElement root ("Crate");
-    root.setAttribute ("version", 1);
+    root.setAttribute ("version", 2);
     root.setAttribute ("follow", followHost.load());
+    root.setAttribute ("padMode", padMode.load());
     {
         const juce::ScopedLock sl (stateLock);
         root.setAttribute ("shownBpm", shownBpm);
+        root.setAttribute ("quantize", quantize);
         if (info.audioFile != juce::File())
             root.addChildElement (toXml (info, analysis).release());
         if (editState == EditState::ready)
             root.setAttribute ("editFile", editFile.getFullPathName());
+        if (chopState == EditState::ready)
+            root.setAttribute ("chopFile", chopFile.getFullPathName());
+
+        if (! take.empty())
+        {
+            auto* t = root.createNewChildElement ("take");
+            t->setAttribute ("length", take.length);
+            t->setAttribute ("id", take.id);
+            for (const auto& e : take.events)
+            {
+                auto* x = t->createNewChildElement ("hit");
+                x->setAttribute ("t", e.time);
+                x->setAttribute ("pad", e.pad);
+                x->setAttribute ("down", e.down);
+                x->setAttribute ("a0", e.axisStart);
+                x->setAttribute ("a1", e.axisEnd);
+            }
+        }
     }
+
+    auto* c = root.createNewChildElement ("cues");
+    for (int i = 0; i < kNumPads; ++i)
+        c->setAttribute ("p" + juce::String (i), cues[(size_t) i].load());
+
     const auto f = getFlip();
     auto* x = root.createNewChildElement ("flip");
     x->setAttribute ("semitones", f.semitones);
@@ -749,6 +1313,7 @@ void CrateProcessor::getStateInformation (juce::MemoryBlock& destData)
     x->setAttribute ("targetBpm", f.targetBpm);
     x->setAttribute ("keyLock", f.keyLock);
     x->setAttribute ("reverse", f.reverse);
+    x->setAttribute ("stems", f.stemMask);
     copyXmlToBinary (root, destData);
 }
 
@@ -759,6 +1324,7 @@ void CrateProcessor::setStateInformation (const void* data, int sizeInBytes)
         return;
 
     followHost.store (xml->getBoolAttribute ("follow", false));
+    padMode.store (xml->getIntAttribute ("padMode", (int) PadMode::hold));
 
     if (auto* x = xml->getChildByName ("flip"))
     {
@@ -768,11 +1334,34 @@ void CrateProcessor::setStateInformation (const void* data, int sizeInBytes)
         f.targetBpm = x->getDoubleAttribute ("targetBpm");
         f.keyLock = x->getBoolAttribute ("keyLock", true);
         f.reverse = x->getBoolAttribute ("reverse", false);
+        f.stemMask = x->getIntAttribute ("stems", FlipSettings::allStems);
         const juce::SpinLock::ScopedLockType fl (flipLock);
         flip = f;
     }
+    if (auto* c = xml->getChildByName ("cues"))
+    {
+        for (int i = 0; i < kNumPads; ++i)
+            cues[(size_t) i].store (c->getDoubleAttribute ("p" + juce::String (i), -1.0));
+        restoredCues = true;
+    }
+    {
+        const juce::ScopedLock sl (stateLock);
+        quantize = xml->getBoolAttribute ("quantize", true);
+        take = ChopTake();
+        if (auto* t = xml->getChildByName ("take"))
+        {
+            take.length = t->getDoubleAttribute ("length");
+            take.id = t->getIntAttribute ("id", 1);
+            nextTakeId = take.id + 1;
+            for (auto* h : t->getChildIterator())
+                take.events.push_back ({ h->getDoubleAttribute ("t"), h->getIntAttribute ("pad"), h->getBoolAttribute ("down"),
+                                         h->getDoubleAttribute ("a0"), h->getDoubleAttribute ("a1", -1.0) });
+        }
+    }
     if (auto path = xml->getStringAttribute ("editFile"); juce::File::isAbsolutePath (path))
         restoredEditFile = juce::File (path);
+    if (auto path = xml->getStringAttribute ("chopFile"); juce::File::isAbsolutePath (path))
+        restoredChopFile = juce::File (path);
 
     if (auto* g = xml->getChildByName ("grab"))
     {

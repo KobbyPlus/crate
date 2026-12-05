@@ -96,7 +96,7 @@ def place(buf, sample, t, gain=1.0):
     buf[i:j] += gain * sample[: j - i]
 
 
-def build(bpm, bars, progression, drum_fn, bass_oct=1, cents=0.0, swing=0.0, melody_scale=None):
+def build(bpm, bars, progression, drum_fn, bass_oct=1, cents=0.0, swing=0.0, melody_scale=None, parts=False):
     beat = 60.0 / bpm
     bar = 4 * beat
     total = bars * bar + 2.0
@@ -115,8 +115,11 @@ def build(bpm, bars, progression, drum_fn, bass_oct=1, cents=0.0, swing=0.0, mel
                     place(music, bell(m, beat, cents), b * bar + s * beat / 2, 0.18)
         drum_fn(drums, b * bar, beat, swing)
     mix = music + bass + drums
-    mix /= np.max(np.abs(mix)) * 1.1
-    return np.stack([mix, mix], axis=1)
+    scale = 1.0 / (np.max(np.abs(mix)) * 1.1)
+    st = lambda a: np.stack([a * scale, a * scale], axis=1)
+    if parts:
+        return st(mix), {"drums": st(drums), "bass": st(bass), "music": st(music)}
+    return st(mix)
 
 
 def trap_drums(buf, t0, beat, swing):

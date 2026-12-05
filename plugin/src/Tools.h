@@ -35,6 +35,12 @@ public:
     static juce::String installMissing (Progress progress, ShouldStop shouldStop);
     static bool canAutoInstall();
 
+    // ---- Stems (Demucs v4, 6 sources)
+    static juce::File stemsModelFile();            // downloaded on first use, ~55 MB
+    static juce::File findStemsTool();             // crate-stems(.exe) shipped inside the plugin
+    static juce::String installStemsModel (Progress progress, ShouldStop shouldStop);
+    static juce::File stemsCacheDir();
+
     // Runs "yt-dlp -U" on our own copy. Returns a short message for the UI.
     static juce::String updateYtDlp (const ToolSet& tools);
 
@@ -43,9 +49,9 @@ public:
                     std::function<void (const juce::String& line)> onLine,
                     ShouldStop shouldStop);
 
-private:
     static juce::String download (const juce::String& url, const juce::File& dest, const juce::String& label,
                                   float progressFrom, float progressTo, Progress progress, ShouldStop shouldStop);
+private:
     static juce::String extract (const juce::File& zip, const juce::StringArray& wantedNames, const juce::File& destDir);
 };
 

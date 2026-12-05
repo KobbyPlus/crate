@@ -126,25 +126,106 @@ private:
     bool warn = false;
 };
 
-// The beat's waveform. Drag it out to drop the WAV into your DAW; click to preview from that spot.
+// The beat's waveform, with the 16 chop points on it. Drag it out to drop the WAV into your DAW,
+// click to preview from that spot, drag a chop flag to move it.
 class WaveformView : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     explicit WaveformView (CrateProcessor& p) : proc (p) {}
-    void setData (std::shared_ptr<const std::vector<float>> peaks, bool reversed, const juce::String& chip, bool canDrag);
+    void setData (std::shared_ptr<const std::vector<float>> peaks, bool reversed, const juce::String& chip, bool canDrag,
+                  const std::array<double, kNumPads>& cues, double lengthSeconds, int activePad);
     void paint (juce::Graphics&) override;
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
     void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseMove (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
 
 private:
+    juce::Rectangle<float> plotArea() const { return getLocalBounds().toFloat().reduced (12.0f, 10.0f).withTrimmedTop (8.0f); }
+    float xForSeconds (double s) const;
+    double secondsForX (float x) const;
+    int flagAt (juce::Point<float> p) const;
+
     CrateProcessor& proc;
     std::shared_ptr<const std::vector<float>> peaks;
     bool reversed = false, canDrag = false;
     juce::String chip;
+    std::array<double, kNumPads> cues {};
+    double length = 0.0;
+    int active = -1;
     bool dragging = false;
+    int movingFlag = -1;
+};
+
+// The recorded chop, under the original. Drag it out like the main waveform.
+class ChopLane : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit ChopLane (CrateProcessor& p) : proc (p) {}
+    void setData (std::shared_ptr<const std::vector<float>> peaks, EditState state, float progress, RecordState rec,
+                  double recSeconds, bool hasTake, double seconds);
+    void paint (juce::Graphics&) override;
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseDown (const juce::MouseEvent&) override { dragging = false; }
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+private:
+    juce::Rectangle<int> playArea() const { return { 10, (getHeight() - 30) / 2, 30, 30 }; }
+    CrateProcessor& proc;
+    std::shared_ptr<const std::vector<float>> peaks;
+    EditState state = EditState::none;
+    float progress = 0.0f;
+    RecordState rec = RecordState::off;
+    double recSeconds = 0.0, seconds = 0.0;
+    bool hasTake = false, dragging = false;
+};
+
+// STEMS: a Split button, then one toggle per stem. Click mutes, right-click solos.
+class StemsBar : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    void set (StemsState state, int mask, float progress, bool busy);
+    void paint (juce::Graphics&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+
+    std::function<void()> onSplit;
+    std::function<void (int mask)> onMask;
+
+private:
+    juce::Rectangle<int> chip (int i) const { return { 76 + i * 96, 3, 88, getHeight() - 6 }; }
+    juce::Rectangle<int> splitButton() const { return { 76, 3, 150, getHeight() - 6 }; }
+    StemsState state = StemsState::none;
+    int mask = 0x3F;
+    float progress = 0.0f;
+    bool busy = false;
+};
+
+// One of the 16 pads.
+class Pad : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    Pad (CrateProcessor& p, int index, const juce::String& keyLabel) : proc (p), pad (index), key (keyLabel) {}
+    void set (double cueSeconds, bool lit);
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+
+    static juce::Colour colourFor (int index);
+
+private:
+    CrateProcessor& proc;
+    int pad;
+    juce::String key;
+    bool hasCue = false, lit = false, held = false;
+    double cueSeconds = -1.0;
 };
 
 class CrateEditor : public juce::AudioProcessorEditor,
@@ -157,6 +238,8 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+    bool keyStateChanged (bool isKeyDown) override;
 
     // Used by the screenshot test.
     void refreshNow() { refresh(); }
@@ -166,9 +249,8 @@ private:
     void refresh();
     void grabOrCancel();
     void showMenu();
+    void showChopMenu();
     void copyBpm();
-    juce::Rectangle<int> cardArea() const;
-    juce::Rectangle<int> flipArea() const;
     void updateFlipControls();
     void changeFlip (std::function<void (FlipSettings&, double sourceBpm)> edit);
 
@@ -179,22 +261,30 @@ private:
     juce::TextEditor link;
     PillButton grabButton { "Grab", PillButton::Style::primary };
     PillButton menuButton { "menu" };
-    Tile bpmTile { "BPM" }, keyTile { "KEY" }, camelotTile { "CAMELOT" }, altTile { "HALF / DOUBLE" };
-    WaveformView wave { proc };
-    PlayButton playButton;
-    Switch followSwitch { "Play along with DAW" };
-    PillButton showFileButton { "Show file" };
+    Tile bpmTile { "BPM" }, keyTile { "KEY" }, camelotTile { "CAMELOT" };
 
     KeyControl keyControl;
     TempoControl tempoControl;
     bool detuneMode = false;
-    PillButton resetButton { "Reset" };
     Switch keyLockSwitch { "Key lock" }, reverseSwitch { "Reverse" };
+    PillButton resetButton { "Reset" };
+
+    StemsBar stemsBar;
+    WaveformView wave { proc };
+    ChopLane chopLane { proc };
+
+    PillButton findChopsButton { "Find chops" }, modeButton { "Hold" }, recordButton { "Record" }, clearButton { "Clear" };
+    Switch quantizeSwitch { "Quantize" };
+    PlayButton playButton;
+    Switch followSwitch { "Play along with DAW" };
+    juce::OwnedArray<Pad> pads;
+
+    std::array<bool, kNumPads> keyDown {};
 
     Snapshot snap;
     int lastVersion = -1;
     double lastHostBpm = -1.0;
-    bool wasPreviewing = false;
+    bool wasPreviewing = false, wasChopPlaying = false;
     juce::File thumbFile;
     juce::Image thumb;
 

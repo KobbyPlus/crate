@@ -74,6 +74,61 @@ juce::File Tools::grabsDir()
     return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Crate Grabs");
 }
 
+juce::File Tools::stemsCacheDir() { return crateDir().getChildFile ("stems"); }
+
+juce::File Tools::stemsModelFile()
+{
+    return toolsDir().getChildFile ("ggml-model-htdemucs-6s-f16.bin");
+}
+
+juce::File Tools::findStemsTool()
+{
+    // Plugins: <bundle>/Contents/<arch or MacOS>/Crate  ->  <bundle>/Contents/Resources/crate-stems
+    // Standalone on Windows: next to Crate.exe.
+    const auto self = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+    juce::Array<juce::File> dirs { self.getParentDirectory().getParentDirectory().getChildFile ("Resources"),
+                                   self.getParentDirectory(),
+                                   toolsDir() };
+
+    juce::StringArray names;
+    if (juce::SystemStats::hasAVX2() && juce::SystemStats::hasFMA3())
+        names.add ("crate-stems-avx2");
+    names.add ("crate-stems");
+
+    for (const auto& n : names)
+        for (const auto& d : dirs)
+        {
+            auto f = d.getChildFile (n + kExe);
+            if (f.existsAsFile())
+                return f;
+        }
+    return {};
+}
+
+juce::String Tools::installStemsModel (Progress progress, ShouldStop shouldStop)
+{
+    auto model = stemsModelFile();
+    if (model.existsAsFile() && model.getSize() > 40 * 1024 * 1024)
+        return {};
+
+    toolsDir().createDirectory();
+    auto tmp = model.withFileExtension (".download");
+    auto err = download ("https://huggingface.co/datasets/Retrobear/demucs.cpp/resolve/main/ggml-model-htdemucs-6s-f16.bin",
+                         tmp, "the stems model", 0.0f, 1.0f, progress, shouldStop);
+    if (err.isNotEmpty())
+    {
+        tmp.deleteFile();
+        return err;
+    }
+    if (tmp.getSize() < 40 * 1024 * 1024)
+    {
+        tmp.deleteFile();
+        return "The stems model download came back incomplete. Try again.";
+    }
+    model.deleteFile();
+    return tmp.moveFileTo (model) ? juce::String() : "Couldn't save the stems model to " + toolsDir().getFullPathName();
+}
+
 bool ToolSet::ytdlpIsOurs() const
 {
     return ytdlp.existsAsFile() && ytdlp.isAChildOf (Tools::toolsDir());

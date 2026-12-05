@@ -58,6 +58,28 @@ jobs:
           python plugin/tests/check_analyzer.py "$ANALYZE"
           python plugin/tests/check_flip.py "$FLIP" "$ANALYZE"
 
+      - name: Get the stems model (cached)
+        id: model
+        uses: actions/cache@v4
+        with:
+          path: stems-model
+          key: ggml-model-htdemucs-6s-f16
+
+      - name: Download the stems model
+        if: steps.model.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p stems-model
+          curl -sSfL -o stems-model/ggml-model-htdemucs-6s-f16.bin https://huggingface.co/datasets/Retrobear/demucs.cpp/resolve/main/ggml-model-htdemucs-6s-f16.bin
+          ls -la stems-model
+
+      - name: Check stem separation (real Demucs model)
+        shell: bash
+        run: |
+          STEMS=$(find build -type f \( -name "CrateStemsAVX2.exe" -o -name "CrateStems" \) -not -path "*/Resources/*" | head -1)
+          echo "testing $STEMS"
+          python plugin/tests/check_stems.py "$STEMS" stems-model/ggml-model-htdemucs-6s-f16.bin
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -65,6 +87,8 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item -Recurse build/Crate_artefacts/Release/VST3/Crate.vst3 dist/
           Copy-Item build/Crate_artefacts/Release/Standalone/Crate.exe dist/
+          Copy-Item build/Crate_artefacts/Release/Standalone/crate-stems*.exe dist/
+          Get-ChildItem -Recurse dist/Crate.vst3
           Copy-Item plugin/INSTALL-WINDOWS.txt dist/
           Compress-Archive -Path dist/* -DestinationPath Crate-Plugin-Windows.zip
 
@@ -75,7 +99,11 @@ jobs:
           cp -R build/Crate_artefacts/Release/VST3/Crate.vst3 dist/
           cp -R build/Crate_artefacts/Release/AU/Crate.component dist/
           cp -R build/Crate_artefacts/Release/Standalone/Crate.app dist/
-          for b in dist/Crate.vst3 dist/Crate.component dist/Crate.app; do codesign --force --deep -s - "$b"; done
+          for b in dist/Crate.vst3 dist/Crate.component dist/Crate.app; do
+            codesign --force -s - "$b/Contents/Resources/crate-stems"
+            codesign --force --deep -s - "$b"
+          done
+          ls -la dist/Crate.vst3/Contents/Resources
           cp plugin/INSTALL-MAC.txt dist/
           (cd dist && zip -qry ../Crate-Plugin-macOS.zip .)
 

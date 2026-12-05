@@ -20,6 +20,10 @@ public:
     bool startGrab (const juce::String& url);
     bool startReopen (const GrabInfo& info, const Analysis& analysis);
     bool startUpdate();
+    bool startStems (const juce::File& audioFile);
+
+    // Where the stems for a given WAV are cached.
+    static juce::File stemsFolderFor (const juce::File& audioFile);
     void cancel();
     void shutdown() { stopThread (8000); }   // cancel and wait; call before the sink goes away
     bool isBusy() const { return isThreadRunning(); }
@@ -28,12 +32,13 @@ public:
     static juce::String normaliseUrl (juce::String text);
 
 private:
-    enum class Mode { grab, reopen, update };
+    enum class Mode { grab, reopen, update, stems };
 
     void run() override;
     void runGrab();
     void runReopen();
     void runUpdate();
+    void runStems (bool cacheOnly = false);
 
     bool loadAudio (const juce::File& file, GrabResult& result, juce::String& error);
     void fail (const juce::String& message);
@@ -42,6 +47,9 @@ private:
     GrabSink& sink;
     Mode mode = Mode::grab;
     juce::String url;
+    juce::File stemsSource;
+    juce::CriticalSection queueLock;
+    juce::File queuedStems;   // a split asked for while another job was running
     GrabInfo reopenInfo;
     Analysis reopenAnalysis;
     juce::AudioFormatManager formats;

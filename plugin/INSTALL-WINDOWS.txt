@@ -20,6 +20,12 @@ Using it
   record. Reverse plays it backwards. Hit Preview to hear it.
 - Crate saves the flipped version as a new WAV a moment after you stop
   adjusting. Drag the waveform into your DAW. The original stays untouched.
+- Split stems: click "Split stems". The first time it downloads the stems
+  model (about 55 MB); each split takes a minute or two. Click a stem to mute
+  it, right-click to solo it.
+- Pads: play them with the mouse, keys 1-8 and Q-I, or MIDI notes C3 and up.
+  Hit Record, play the pads, hit Record again: your chop appears as its own
+  WAV in the CHOP lane. Drag it (or the main waveform) into your DAW.
 - WAVs land in Documents\Crate Grabs, named with their BPM and key.
 - Click the BPM to copy it. "Play along with DAW" plays the beat in time with
   your project without dragging it in.
@@ -27,5 +33,7 @@ Using it
 If grabs start failing: menu (three dots) > Update yt-dlp.
 
 Crate.exe is the same thing as a standalone app, handy outside a DAW.
+Keep the crate-stems files next to Crate.exe; the plugin has its own copies
+inside Crate.vst3.
 
 Only grab beats you're allowed to use. A free download isn't a license to release.

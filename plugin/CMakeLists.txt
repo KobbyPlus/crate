@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(CratePlugin VERSION 0.2.0 LANGUAGES C CXX)
+project(CratePlugin VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,6 +8,7 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 
 option(CRATE_BUILD_TESTS "Build the command-line analyzer used for testing" ON)
 option(CRATE_LTO "Link-time optimisation for release builds" ON)
+option(CRATE_STEMS "Build crate-stems (Demucs stem separation) and bundle it with the plugin" ON)
 set(CRATE_JUCE_PATH "" CACHE PATH "Use a local JUCE checkout instead of downloading it")
 
 include(FetchContent)
@@ -92,6 +93,7 @@ target_sources(Crate PRIVATE
     src/Tools.cpp
     src/Grabber.cpp
     src/Flip.cpp
+    src/Pads.cpp
     src/Theme.cpp)
 
 target_compile_definitions(Crate PUBLIC
@@ -126,6 +128,83 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(Crate PRIVATE CURL::libcurl)
 endif()
 
+# ---------- crate-stems: Demucs v4 stem separation, run as its own process ----------
+if(CRATE_STEMS)
+    set(CRATE_EIGEN_PATH "" CACHE PATH "Use a local Eigen checkout (folder that contains Eigen/ and unsupported/)")
+    set(CRATE_DEMUCS_PATH "" CACHE PATH "Use a local demucs.cpp checkout")
+
+    # Download only; neither project's own CMake is run (SOURCE_SUBDIR points nowhere).
+    if(NOT CRATE_EIGEN_PATH)
+        FetchContent_Declare(eigen
+            GIT_REPOSITORY https://gitlab.com/libeigen/eigen.git
+            GIT_TAG 3.4.0
+            GIT_SHALLOW TRUE
+            SOURCE_SUBDIR crate-download-only)
+        FetchContent_MakeAvailable(eigen)
+        set(CRATE_EIGEN_PATH ${eigen_SOURCE_DIR})
+    endif()
+    if(NOT CRATE_DEMUCS_PATH)
+        FetchContent_Declare(demucscpp
+            GIT_REPOSITORY https://github.com/sevagh/demucs.cpp.git
+            GIT_TAG 4edae497a114de1ccb17ac9b4a2b8fc0144714d7
+            GIT_SUBMODULES ""
+            SOURCE_SUBDIR crate-download-only)
+        FetchContent_MakeAvailable(demucscpp)
+        set(CRATE_DEMUCS_PATH ${demucscpp_SOURCE_DIR})
+    endif()
+
+    file(GLOB CRATE_DEMUCS_SOURCES ${CRATE_DEMUCS_PATH}/src/*.cpp)
+
+    function(crate_add_stems_tool name use_avx2)
+        juce_add_console_app(${name} PRODUCT_NAME ${name})
+        target_sources(${name} PRIVATE stems/crate_stems.cpp ${CRATE_DEMUCS_SOURCES})
+        target_include_directories(${name} SYSTEM PRIVATE ${CRATE_EIGEN_PATH} ${CRATE_DEMUCS_PATH}/src)
+        target_compile_definitions(${name} PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 NDEBUG)
+        target_link_libraries(${name} PRIVATE juce::juce_audio_formats PUBLIC juce::juce_recommended_config_flags)
+        if(MSVC)
+            target_compile_options(${name} PRIVATE /bigobj /O2 /EHsc /W0)
+            if(use_avx2)
+                target_compile_options(${name} PRIVATE /arch:AVX2)
+            endif()
+        else()
+            target_compile_options(${name} PRIVATE -O3 -w)
+            if(use_avx2)
+                target_compile_options(${name} PRIVATE -mavx2 -mfma)
+            endif()
+        endif()
+    endfunction()
+
+    # Baseline build for any x64/ARM CPU, plus a faster AVX2 build that Crate picks when the CPU has it.
+    crate_add_stems_tool(CrateStems OFF)
+    set(CRATE_STEMS_TOOLS CrateStems)
+    if(NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64|x64")
+        crate_add_stems_tool(CrateStemsAVX2 ON)
+        list(APPEND CRATE_STEMS_TOOLS CrateStemsAVX2)
+    endif()
+
+    # Put the tools inside the plugin bundles (Contents/Resources) and next to the standalone app.
+    set(_exe "${CMAKE_EXECUTABLE_SUFFIX}")
+    foreach(fmt VST3 AU Standalone)
+        if(TARGET Crate_${fmt})
+            add_dependencies(Crate_${fmt} ${CRATE_STEMS_TOOLS})
+            if(fmt STREQUAL "Standalone" AND NOT APPLE)
+                set(_dest "$<TARGET_FILE_DIR:Crate_${fmt}>")
+            else()
+                set(_dest "$<GENEX_EVAL:$<TARGET_PROPERTY:Crate_${fmt},JUCE_PLUGIN_ARTEFACT_FILE>>/Contents/Resources")
+            endif()
+            add_custom_command(TARGET Crate_${fmt} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${_dest}"
+                COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:CrateStems>" "${_dest}/crate-stems${_exe}"
+                VERBATIM)
+            if(TARGET CrateStemsAVX2)
+                add_custom_command(TARGET Crate_${fmt} POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:CrateStemsAVX2>" "${_dest}/crate-stems-avx2${_exe}"
+                    VERBATIM)
+            endif()
+        endif()
+    endforeach()
+endif()
+
 # ---------- Test tool: analyze a file from the command line ----------
 if(CRATE_BUILD_TESTS)
     juce_add_console_app(CrateAnalyze PRODUCT_NAME "crate-analyze")
@@ -153,7 +232,7 @@ if(CRATE_BUILD_TESTS)
     target_sources(CrateSelfTest PRIVATE
         tests/selftest_main.cpp
         src/PluginProcessor.cpp src/PluginEditor.cpp src/Analyzer.cpp
-        src/Tools.cpp src/Grabber.cpp src/Flip.cpp src/Theme.cpp)
+        src/Tools.cpp src/Grabber.cpp src/Flip.cpp src/Pads.cpp src/Theme.cpp)
     target_include_directories(CrateSelfTest PRIVATE src)
     target_compile_definitions(CrateSelfTest PRIVATE
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=1

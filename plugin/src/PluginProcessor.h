@@ -5,6 +5,7 @@
 #include "CrateTypes.h"
 #include "Grabber.h"
 #include "Flip.h"
+#include "Pads.h"
 
 namespace crate
 {
@@ -15,8 +16,10 @@ struct RecentGrab
     Analysis analysis;
 };
 
-// The rendered (permanently changed) WAV for the current flip settings.
+// A rendered (permanently changed) WAV: the flip of the whole beat, or the recorded chop.
 enum class EditState { none, waiting, rendering, ready, failed };
+enum class StemsState { none, working, ready, failed };
+enum class RecordState { off, armed, recording };
 
 // What the editor draws. Copied out under a lock so the UI never touches live state.
 struct Snapshot
@@ -25,15 +28,33 @@ struct Snapshot
     GrabInfo info;
     Analysis analysis;
     double shownBpm = 0.0;   // analysis.bpm, or the half/double the user picked
-    std::shared_ptr<const std::vector<float>> peaks;
+    std::shared_ptr<const std::vector<float>> peaks;     // of what's playing (the original, or the stem mix)
+    double lengthSeconds = 0.0;
+
     FlipSettings flip;
     EditState editState = EditState::none;
     float editProgress = 0.0f;
     juce::File editFile;
+
+    StemsState stemsState = StemsState::none;
+
+    std::array<double, kNumPads> cues {};
+    PadMode padMode = PadMode::hold;
+    int activePad = -1;
+    RecordState recordState = RecordState::off;
+    double recordSeconds = 0.0;
+    bool quantize = true;
+    bool hasTake = false;
+    EditState chopState = EditState::none;
+    juce::File chopFile;
+    std::shared_ptr<const std::vector<float>> chopPeaks;
+    double chopSeconds = 0.0;
+
     int version = 0;
 
     // The source BPM the tempo controls work from (the detected BPM, or the half/double the user picked).
     double sourceBpm() const { return shownBpm > 0.0 ? shownBpm : analysis.bpm; }
+    double outputBpm() const { return flip.outputBpm (sourceBpm()); }
 };
 
 class EditRenderer;
@@ -73,6 +94,7 @@ public:
     // ---- GrabSink (called from the grabber thread)
     void setStatus (Stage stage, float progress, const juce::String& message) override;
     void grabFinished (GrabResult result) override;
+    void stemsFinished (StemSet stems) override;
 
     // ---- For the editor
     Snapshot snapshot() const;
@@ -89,7 +111,7 @@ public:
 
     void setPreviewPlaying (bool shouldPlay);
     bool isPreviewPlaying() const { return previewing.load(); }
-    double getPlayPosition() const;  // 0..1
+    double getPlayPosition() const;  // 0..1 along what's shown
     void seek (double proportion);
 
     void setFollowHost (bool shouldFollow) { followHost.store (shouldFollow); bump(); }
@@ -99,28 +121,62 @@ public:
 
     void setShownBpm (double bpm);
 
-    // ---- Flip (key / tempo / reverse)
+    // ---- Flip (key / tempo / reverse / stems)
     FlipSettings getFlip() const;
     void setFlip (const FlipSettings& newSettings);
 
-    // The file a drag should hand to the DAW: the original, or the rendered flip once it's ready.
-    // Returns an empty File (and says why in the status line) if the flip is still rendering.
+    // ---- Stems
+    void splitStems();
+
+    // ---- Pads
+    void padPressed (int pad, bool down);          // from the UI; safe from any thread
+    void setCue (int pad, double seconds);         // seconds along the original beat, < 0 clears
+    void findChops (ChopMode mode);
+    void setPadMode (PadMode m) { padMode.store ((int) m); bump(); }
+
+    // ---- Recording a chop
+    void toggleRecord();
+    void setQuantize (bool q);
+    void clearTake();
+    void setChopPlaying (bool shouldPlay);
+    bool isChopPlaying() const { return chopPlaying.load(); }
+    double getChopPosition() const { return uiChopPos.load(); }
+
+    // Files a drag should hand to the DAW. Return an empty File (and say why) if still rendering.
     juce::File getDragFile();
+    juce::File getChopDragFile();
 
-    // Called by the renderer thread.
-    void editStarted();
-    void editProgress (float p);
-    void editFinished (const FlipSettings& settings, const juce::File& file, const juce::String& error);
+    // ---- Called by the renderer thread.
+    struct RenderResult
+    {
+        FlipSettings settings;
+        int takeId = 0;
+        bool quantize = true;
+        bool hadEdit = false, hadChop = false;
+        juce::File editFile, chopFile;
+        std::shared_ptr<juce::AudioBuffer<float>> chopAudio;
+        std::shared_ptr<const std::vector<float>> chopPeaks;
+        double rate = 44100.0;
+        juce::String error;
+    };
+    void renderStarted();
+    void renderProgress (float p);
+    void renderFinished (RenderResult r);
 
-    // Renders the current flip right now on the calling thread (used by tests).
-    juce::File renderEditNow();
+    // Renders right now on the calling thread (tests).
+    void renderNow();
+    juce::File renderEditNow() { renderNow(); return snapshot().editFile; }
 
 private:
-    void requestEdit();
+    void requestRender();
     void dropEdit (bool deleteFileIfUnused);
+    void dropChop (bool deleteFileIfUnused);
+    void applyStemMix();
     void bump() { ++version; }
     void addToRecent (const GrabInfo& info, const Analysis& analysis);
     juce::PropertiesFile& settings();
+    void handlePad (int pad, bool down, int sampleOffset);
+    double axisOf (double cueSeconds) const;   // audio thread
 
     Grabber grabber { *this };
     std::unique_ptr<juce::PropertiesFile> props;
@@ -135,15 +191,23 @@ private:
 
     // Playback (audio thread reads under audioLock).
     juce::SpinLock audioLock;
-    std::shared_ptr<juce::AudioBuffer<float>> audio;
+    std::shared_ptr<juce::AudioBuffer<float>> audio;          // what plays: the original or the stem mix
     double audioRate = 44100.0;
     double hostRate = 44100.0;
-    double playPos = 0.0;            // in source samples
+    double playPos = 0.0;            // in samples of `audio`, along the playback axis
+    std::atomic<bool> restartPlayer { false };
     std::atomic<double> uiPlayPos { 0.0 };
     std::atomic<double> pendingSeek { -1.0 };
     std::atomic<bool> previewing { false }, followHost { false }, hostPlaying { false };
     std::atomic<double> hostBpm { 0.0 };
     int midiNote = -1;
+
+    // The untouched beat, kept for when every stem is on.
+    std::shared_ptr<juce::AudioBuffer<float>> originalAudio;
+    double originalRate = 44100.0;
+    std::shared_ptr<const std::vector<float>> originalPeaks;
+    StemSet stemSet;
+    StemsState stemsState = StemsState::none;
 
     // Flip state. The audio thread copies `flip` under flipLock into `audioFlip`.
     FlipSettings flip;
@@ -154,14 +218,47 @@ private:
     int maxBlock = 512;
     bool lastAudioReverse = false;
     bool restoringState = false;
-    juce::File restoredEditFile;
+    juce::File restoredEditFile, restoredChopFile;
+    bool restoredCues = false;
 
     FlipSettings editSettings;
     EditState editState = EditState::none;
-    float editProgressValue = 0.0f;
+    float renderProgressValue = 0.0f;
     juce::File editFile;
     bool editDragged = false;
     std::unique_ptr<EditRenderer> renderer;
+
+    // Pads.
+    std::array<std::atomic<double>, kNumPads> cues;
+    std::atomic<int> padMode { (int) PadMode::hold };
+    std::atomic<int> activePad { -1 };
+    double padEndAxis = -1.0;                       // audio thread: one-shot stop point (seconds along the axis)
+    juce::AbstractFifo padFifo { 128 };
+    std::array<std::pair<int, bool>, 128> padQueue {};
+
+    // Recording (audio thread appends under recLock).
+    std::atomic<int> recordState { (int) RecordState::off };
+    juce::SpinLock recLock;
+    std::vector<PadEvent> recEvents;
+    juce::int64 recClock = 0;                       // host samples since the take started
+    std::atomic<double> recSeconds { 0.0 };
+
+    // The take and its render.
+    ChopTake take;
+    int nextTakeId = 1;
+    bool quantize = true;
+    EditState chopState = EditState::none;
+    juce::File chopFile;
+    bool chopDragged = false;
+    FlipSettings chopSettings;
+    int chopTakeId = 0;
+    bool chopQuantize = true;
+    std::shared_ptr<const std::vector<float>> chopPeaks;
+    std::shared_ptr<juce::AudioBuffer<float>> chopAudio;   // audio thread reads under audioLock
+    double chopRate = 44100.0;
+    double chopPos = 0.0;
+    std::atomic<bool> chopPlaying { false };
+    std::atomic<double> uiChopPos { 0.0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CrateProcessor)
 };

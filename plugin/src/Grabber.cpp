@@ -1,5 +1,6 @@
 #include "Grabber.h"
 #include "Tools.h"
+#include <algorithm>
 
 namespace crate
 {
@@ -66,6 +67,27 @@ bool Grabber::startUpdate()
     return startThread();
 }
 
+bool Grabber::startStems (const juce::File& audioFile)
+{
+    if (isThreadRunning())
+    {
+        // Run it as soon as the current job is done.
+        const juce::ScopedLock sl (queueLock);
+        queuedStems = audioFile;
+        return true;
+    }
+    mode = Mode::stems;
+    stemsSource = audioFile;
+    return startThread();
+}
+
+juce::File Grabber::stemsFolderFor (const juce::File& f)
+{
+    // Keyed on the file's path, size and date, so a changed file gets fresh stems.
+    const auto key = f.getFullPathName() + "|" + juce::String (f.getSize()) + "|" + juce::String (f.getLastModificationTime().toMilliseconds());
+    return Tools::stemsCacheDir().getChildFile (juce::String::toHexString (key.hashCode64()));
+}
+
 void Grabber::cancel()
 {
     signalThreadShouldExit();
@@ -78,6 +100,19 @@ void Grabber::run()
         case Mode::grab:   runGrab();   break;
         case Mode::reopen: runReopen(); break;
         case Mode::update: runUpdate(); break;
+        case Mode::stems:  runStems();  break;
+    }
+
+    for (;;)
+    {
+        juce::File next;
+        {
+            const juce::ScopedLock sl (queueLock);
+            std::swap (next, queuedStems);
+        }
+        if (next == juce::File() || threadShouldExit()) break;
+        stemsSource = next;
+        runStems();
     }
 }
 
@@ -332,6 +367,10 @@ void Grabber::runReopen()
 
     result.isNewGrab = false;
     sink.grabFinished (std::move (result));
+
+    // Stems split earlier for this WAV load straight from the cache.
+    stemsSource = reopenInfo.audioFile;
+    runStems (true);
 }
 
 // ------------------------------------------------------------------ update
@@ -342,6 +381,123 @@ void Grabber::runUpdate()
     auto tools = Tools::locate();
     const auto msg = Tools::updateYtDlp (tools);
     sink.setStatus (Stage::idle, 0.0f, msg);
+}
+
+} // namespace crate
+
+// ------------------------------------------------------------------ stems
+
+namespace crate
+{
+
+void Grabber::runStems (bool cacheOnly)
+{
+    auto stop = [this] { return threadShouldExit(); };
+    const auto source = stemsSource;
+    if (! source.existsAsFile())
+        return fail ("Can't find the WAV to split.");
+
+    auto folder = stemsFolderFor (source);
+    auto stemFile = [&folder] (int i) { return folder.getChildFile (juce::String (stemFileName (i)) + ".wav"); };
+    auto haveAll = [&]
+    {
+        for (int i = 0; i < kNumStems; ++i)
+            if (! stemFile (i).existsAsFile()) return false;
+        return true;
+    };
+
+    if (! haveAll() && cacheOnly)
+        return;
+
+    if (! haveAll())
+    {
+        const auto tool = Tools::findStemsTool();
+        if (! tool.existsAsFile())
+            return fail ("The stem splitter is missing from this copy of Crate. Reinstall the plugin.");
+
+        if (! Tools::stemsModelFile().existsAsFile())
+        {
+            sink.setStatus (Stage::setup, 0.0f, "First split: downloading the stems model (about 55 MB, one time)");
+            auto err = Tools::installStemsModel ([this] (const juce::String& msg, float p) { sink.setStatus (Stage::setup, p, msg); }, stop);
+            if (stop()) return fail ("Cancelled.");
+            if (err.isNotEmpty()) return fail (err);
+        }
+
+        sink.setStatus (Stage::separating, 0.0f, "Splitting stems...");
+        auto work = folder.getSiblingFile (folder.getFileName() + ".partial");
+        work.deleteRecursively();
+        work.createDirectory();
+
+        juce::String errorLine, lastLine;
+        juce::StringArray log;
+        const auto started = juce::Time::getMillisecondCounter();
+        const int code = Tools::run ({ tool.getFullPathName(), Tools::stemsModelFile().getFullPathName(),
+                                       source.getFullPathName(), work.getFullPathName() },
+                                     [&] (const juce::String& line)
+                                     {
+                                         log.add (line);
+                                         if (line.startsWith ("PROGRESS "))
+                                         {
+                                             const float p = line.substring (9).getFloatValue();
+                                             const auto secs = (juce::Time::getMillisecondCounter() - started) / 1000.0;
+                                             juce::String eta;
+                                             if (p > 0.08f && p < 0.99f)
+                                             {
+                                                 const int left = (int) std::ceil (secs / p * (1.0 - p));
+                                                 eta = "  (about " + (left >= 60 ? juce::String (left / 60) + " min " + juce::String (left % 60) + " s"
+                                                                                 : juce::String (left) + " s") + " left)";
+                                             }
+                                             sink.setStatus (Stage::separating, p, "Splitting stems  " + juce::String ((int) (p * 100)) + "%" + eta);
+                                         }
+                                         else if (line.startsWith ("ERROR "))
+                                             errorLine = line.substring (6);
+                                     },
+                                     stop);
+        Tools::crateDir().getChildFile ("last-stems.log").replaceWithText (log.joinIntoString ("\n"));
+
+        if (stop() || code == -2)
+        {
+            work.deleteRecursively();
+            return fail ("Cancelled.");
+        }
+        if (code != 0)
+        {
+            work.deleteRecursively();
+            return fail (errorLine.isNotEmpty() ? "Couldn't split stems: " + errorLine
+                                                : "Couldn't split stems (the splitter stopped). Your computer may be low on memory.");
+        }
+
+        folder.deleteRecursively();
+        if (! work.moveFileTo (folder))
+            return fail ("Couldn't save the stems.");
+
+        // Keep the cache from growing forever: hold on to the 12 most recent beats.
+        auto all = Tools::stemsCacheDir().findChildFiles (juce::File::findDirectories, false);
+        std::sort (all.begin(), all.end(), [] (const juce::File& a, const juce::File& b)
+                   { return a.getLastModificationTime() > b.getLastModificationTime(); });
+        for (int i = 12; i < all.size(); ++i)
+            all.getReference (i).deleteRecursively();
+    }
+
+    if (! haveAll())
+        return fail ("Couldn't split stems.");
+
+    sink.setStatus (Stage::separating, 1.0f, "Loading stems...");
+    StemSet set;
+    set.source = source;
+    for (int i = 0; i < kNumStems; ++i)
+    {
+        std::unique_ptr<juce::AudioFormatReader> r (formats.createReaderFor (stemFile (i)));
+        if (r == nullptr)
+            return fail ("Couldn't read the stems.");
+        const int len = (int) juce::jmin (r->lengthInSamples, (juce::int64) (r->sampleRate * 12.0 * 60.0));
+        auto buf = std::make_shared<juce::AudioBuffer<float>> (2, juce::jmax (1, len));
+        r->read (buf.get(), 0, len, 0, true, true);
+        set.stems[(size_t) i] = buf;
+        set.rate = r->sampleRate;
+    }
+    folder.setLastModificationTime (juce::Time::getCurrentTime());
+    sink.stemsFinished (std::move (set));
 }
 
 } // namespace crate

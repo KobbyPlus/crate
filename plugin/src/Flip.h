@@ -19,6 +19,9 @@ struct FlipSettings
     double targetBpm = 0.0;   // 0 = leave the tempo alone
     bool keyLock = true;
     bool reverse = false;
+    int stemMask = allStems;  // which stems play (bit per stem); all = the original WAV
+
+    static constexpr int allStems = 0x3F;
 
     static constexpr double minRatio = 0.25, maxRatio = 4.0;
 
@@ -42,7 +45,7 @@ struct FlipSettings
 
     bool changesTempo (double sourceBpm) const { return std::abs (tempoRatio (sourceBpm) - 1.0) > 1e-6; }
     bool changesPitch (double sourceBpm) const { return std::abs (pitchFactor (sourceBpm) - 1.0) > 1e-6; }
-    bool isNeutral (double sourceBpm) const { return ! reverse && ! changesTempo (sourceBpm) && ! changesPitch (sourceBpm); }
+    bool isNeutral (double sourceBpm) const { return ! reverse && stemMask == allStems && ! changesTempo (sourceBpm) && ! changesPitch (sourceBpm); }
 
     // True when plain resampling gives the right answer (no phase vocoder needed).
     bool isPureResample (double sourceBpm) const { return std::abs (pitchFactor (sourceBpm) - tempoRatio (sourceBpm)) < 1e-6; }
@@ -50,7 +53,7 @@ struct FlipSettings
     bool sameAs (const FlipSettings& o) const
     {
         return semitones == o.semitones && cents == o.cents && std::abs (targetBpm - o.targetBpm) < 1e-6
-            && keyLock == o.keyLock && reverse == o.reverse;
+            && keyLock == o.keyLock && reverse == o.reverse && stemMask == o.stemMask;
     }
 };
 
