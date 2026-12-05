@@ -232,8 +232,8 @@ void MidiMap::rebuild (const Mappings& m)
 
 int pianoKeySemitone (int keyCode)
 {
-    // A W S E D F T G Y H U J K O L P ; '
-    static const char* const keys = "AWSEDFTGYHUJKOLP;'";
+    // A W S E D F T G Y H U J K O L P ;  (C up to the E above the next C)
+    static const char* const keys = "AWSEDFTGYHUJKOLP;";
     const int k = Mappings::normaliseKey (keyCode);
     for (int i = 0; keys[i] != 0; ++i)
         if (keys[i] == k) return i;

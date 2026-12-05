@@ -1,5 +1,16 @@
 # Crate plugin changelog
 
+## 0.4.2
+
+- Fixed: after typing in the link box, the pad keys typed into it instead of playing pads. Clicking anywhere else now hands the keyboard back to the pads.
+- Fixed: a pad key or Keys note could stay stuck on if the window lost focus while you held it. Holding keys are let go when Crate loses focus.
+- Fixed: in Keys mode the ' key could get stuck on Windows. Keys now runs A to ; (C up to the next E).
+- Fixed: in Learn, turning a knob kept re-saving it, and controllers whose pads send CC messages mapped one pad to two. Repeats of what you just mapped are ignored.
+- Fixed: a tiny click when a pad played right up to the end of the beat.
+- Fixed: scrolling a knob added an undo step for every notch. One scroll is now one undo step.
+- Fixed: a size picked on a big screen could open Crate bigger than a smaller screen. It now always fits.
+- New tests: a random stress test (thousands of mixed actions and odd buffer sizes), keyboard and Learn handling, and a memory-checker run of all tests.
+
 ## 0.4.1
 
 - Fixed: you couldn't leave Learn mode, because the Learn layer covered the Learn button. The button now reads Done while you're learning and always works.

@@ -69,6 +69,7 @@ private:
     juce::String caption, text;
     bool centred, live = true, changed = false;
     float value = 0.0f, dragStartValue = 0.0f;
+    juce::uint32 lastWheel = 0;
 };
 
 // KEY / DETUNE, Serato style: the key you'll hear and how far it's shifted, with arrows.
@@ -313,6 +314,8 @@ public:
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
     bool keyStateChanged (bool isKeyDown) override;
+    void mouseDown (const juce::MouseEvent&) override;          // clicks anywhere hand the keys back to the pads
+    void focusLost (FocusChangeType) override { releaseHeldKeys(); }
 
     // Used by the screenshot test.
     void refreshNow() { refresh(); }
@@ -341,6 +344,7 @@ private:
     void learnFrom (const Source&);
     void registerSpots();
     void setScale (double s);
+    void releaseHeldKeys();
 
     CrateProcessor& proc;
     theme::LookAndFeel lnf;
@@ -386,6 +390,8 @@ private:
     LearnOverlay learn;
     bool learning = false;
     int midiSeq = 0;
+    Source lastLearned;
+    juce::uint32 lastLearnedAt = 0;
     juce::String hint;               // the status bar's right side
     juce::uint32 hintUntil = 0;
 

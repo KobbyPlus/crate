@@ -258,7 +258,9 @@ void Knob::mouseDoubleClick (const juce::MouseEvent&)
 void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
     if (! live) return;
-    if (onGestureStart) onGestureStart();
+    const auto now = juce::Time::getMillisecondCounter();
+    if (onGestureStart && now - lastWheel > 700) onGestureStart();   // one undo step per scroll, not per notch
+    lastWheel = now;
     value = juce::jlimit (0.0f, 1.0f, value + (w.deltaY > 0 ? 1.0f : -1.0f) * (e.mods.isShiftDown() ? 0.005f : 0.025f));
     if (onChange) onChange (value);
     repaint();
@@ -1534,17 +1536,17 @@ CrateEditor::CrateEditor (CrateProcessor& p) : juce::AudioProcessorEditor (p), p
 
     Source ignored;
     proc.lastMidi (midiSeq, ignored);   // only learn from what arrives from now on
+    root.addMouseListener (this, true);
 
     layout();
 
     // Size: what you picked last time, or what fits the screen.
     double s = proc.getUiScale();
-    if (s <= 0.0)
-    {
-        s = 1.0;
-        if (auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
-            s = juce::jlimit (0.7, 1.0, (d->userArea.getHeight() - 90.0) / kBaseH);
-    }
+    double fits = 2.0;
+    if (auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+        fits = juce::jmax (0.6, juce::jmin ((d->userArea.getHeight() - 90.0) / kBaseH, (d->userArea.getWidth() - 40.0) / kBaseW));
+    if (s <= 0.0) s = juce::jmin (1.0, fits);
+    else s = juce::jmin (s, fits);   // a size picked on a bigger screen still fits this one
     setResizable (true, true);
     if (auto* c = getConstrainer())
     {
@@ -1865,7 +1867,8 @@ void CrateEditor::refresh()
 
     const bool loaded = snap.info.hasAudio() || snap.wave != nullptr;
     for (auto* c : root.getChildren())
-        if (c != &link && c != &grabButton && c != &undoButton && c != &redoButton && c != &learnButton && c != &menuButton && c != &learn)
+        if (c != &link && c != &grabButton && c != &undoButton && c != &redoButton && c != &learnButton && c != &menuButton && c != &learn
+            && c != &tooltips)
             c->setVisible (loaded);
 
     grabButton.setButtonText (snap.status.busy() ? "Cancel" : "Grab");
@@ -2107,6 +2110,14 @@ void CrateEditor::learnFrom (const Source& s)
         root.repaint();
         return;
     }
+    const auto now = juce::Time::getMillisecondCounter();
+    if (s == lastLearned && now - lastLearnedAt < 1500)
+    {
+        lastLearnedAt = now;   // still turning the same knob, or letting go of the same pad
+        return;
+    }
+    for (const auto& existing : proc.getMappings().sourcesFor (t))
+        if (existing == s) return;
     if (t.isContinuous() && s.kind != Source::Kind::cc)
     {
         hint = t.label() + " is a knob, so it needs a knob or slider on your controller. Use the arrows for keys and pads.";
@@ -2114,8 +2125,9 @@ void CrateEditor::learnFrom (const Source& s)
         return;
     }
     proc.bind (s, t);
-    hint = s.label() + " now plays " + t.label() + ".";
-    if (t.isContinuous()) hint = s.label() + " now turns " + t.label() + ".";
+    lastLearned = s;
+    lastLearnedAt = now;
+    hint = s.label() + (t.control == Control::pad ? " now plays " : t.isContinuous() ? " now turns " : " now presses ") + t.label() + ".";
 
     // Mapping pads one after another: hit your controller's pads in order and they map in order.
     if (t.control == Control::pad && t.index + 1 < kNumPads)
@@ -2128,6 +2140,24 @@ void CrateEditor::learnFrom (const Source& s)
 }
 
 // ------------------------------------------------------------------ keys
+
+void CrateEditor::mouseDown (const juce::MouseEvent& e)
+{
+    // After typing a link, a click anywhere else gives the keyboard back to the pads.
+    if (e.eventComponent != &link && ! link.isParentOf (e.eventComponent))
+        grabKeyboardFocus();
+}
+
+void CrateEditor::releaseHeldKeys()
+{
+    for (const auto& [code, held] : keysHeld)
+    {
+        juce::ignoreUnused (code);
+        if (held.first >= 0) proc.padPressed (held.first, false);
+        else if (held.first == -1) proc.keysNote (held.second, false);
+    }
+    keysHeld.clear();
+}
 
 bool CrateEditor::keyPressed (const juce::KeyPress& key)
 {

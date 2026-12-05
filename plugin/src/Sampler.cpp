@@ -203,6 +203,7 @@ void Sampler::render (const Context& ctx, juce::AudioBuffer<float>& out, int sta
             if (! v.active) continue;
 
             juce::AudioBuffer<float> view (v.temp.getArrayOfWritePointers(), 2, 0, n);
+            view.clear();   // the player writes nothing once it's past the end of the beat
             const double before = v.pos;
             const bool more = v.player.render (src, ctx.rate, v.ratio, v.pitch, v.reverse, view, n, v.pos);
             const double step = (v.pos - before) / n;

@@ -426,6 +426,167 @@ static int runAutoset (const juce::File& wav)
     return ok ? 0 : 2;
 }
 
+// The editor's keyboard handling: pad keys, Keys mode, learning a key, leaving Learn.
+static int runKeys (const juce::File& wav)
+{
+    CrateProcessor proc;
+    proc.resetMappings();
+    RecentGrab r;
+    r.info.audioFile = wav;
+    proc.reopen (r);
+    if (! waitForReady (proc)) return 2;
+    proc.prepareToPlay (44100.0, 512);
+    juce::AudioBuffer<float> buf (2, 512);
+    juce::MidiBuffer midi;
+    auto block = [&] { proc.processBlock (buf, midi); return buf.getRMSLevel (0, 0, 512); };
+    bool ok = true;
+    auto check = [&] (bool c, const juce::String& what) { std::cout << (c ? "  ok   " : "  FAIL ") << what << "\n"; ok = ok && c; };
+
+    std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+    auto* ce = dynamic_cast<CrateEditor*> (ed.get());
+    ce->refreshNow();
+
+    ce->keyPressed (juce::KeyPress ('c'));                 // C = pad 3
+    block();
+    const float loud = block();
+    check ((proc.snapshot().activeMask & (1 << 2)) != 0 && loud > 0.001f, "the C key plays pad 3");
+    ce->keyStateChanged (false);                          // nothing is really held here, so it's a release
+    block(); block();
+    check (proc.snapshot().activeMask == 0, "letting go stops it");
+
+    proc.setKeysMode (true);
+    ce->refreshNow();
+    ce->keyPressed (juce::KeyPress ('h'));                 // H = A, 9 semitones up, on the selected pad
+    block();
+    check (proc.snapshot().activeMask == (1 << 2), "in Keys mode H plays the selected pad");
+    ce->keyStateChanged (false);
+    block(); block();
+    ce->keyPressed (juce::KeyPress ('x'));                 // octave up
+    check (proc.snapshot().keysOctave == 1, "X moves Keys up an octave");
+    proc.setKeysMode (false);
+
+    ce->setLearnForTest (true, { Control::pad, 4 });
+    ce->keyPressed (juce::KeyPress ('m'));
+    check (proc.getMappings().forKey ('M') == Target { Control::pad, 4 }, "Learn: M now plays pad 5");
+    check (proc.getMappings().forKey ('A') == Target(), "pad 5's old key A is free again");
+    ce->keyPressed (juce::KeyPress ('m'));                 // the same key again right away is ignored, not put on pad 6
+    check (proc.getMappings().forKey ('M') == Target { Control::pad, 4 }, "a repeat doesn't move it to the next pad");
+    ce->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+    ce->keyPressed (juce::KeyPress ('m'));
+    block();
+    check ((proc.snapshot().activeMask & (1 << 4)) != 0, "after Esc, M plays pad 5");
+    ce->keyStateChanged (false);
+    proc.resetMappings();
+    return ok ? 0 : 2;
+}
+
+// Thousands of random actions mixed with audio blocks of random sizes. Fails on a crash, a hang,
+// or anything that isn't finite and sane in the output.
+static int runFuzz (const juce::File& wav, int seed, int steps)
+{
+    CrateProcessor proc;
+    RecentGrab r;
+    r.info.audioFile = wav;
+    proc.reopen (r);
+    if (! waitForReady (proc)) return 2;
+    juce::Random rng (seed);
+    proc.prepareToPlay (rng.nextBool() ? 48000.0 : 44100.0, 512);
+    juce::AudioBuffer<float> buf (2, 4096);
+    juce::MidiBuffer midi;
+    float peak = 0.0f;
+    bool sane = true;
+
+    auto any = [&] (float lo, float hi) { return lo + rng.nextFloat() * (hi - lo); };
+    for (int step = 0; step < steps; ++step)
+    {
+        const auto s = proc.snapshot();
+        switch (rng.nextInt (30))
+        {
+            case 0: case 1: case 2:
+                midi.addEvent (juce::MidiMessage::noteOn (1 + rng.nextInt (16), 30 + rng.nextInt (50), (juce::uint8) (1 + rng.nextInt (127))), rng.nextInt (256)); break;
+            case 3: case 4:
+                midi.addEvent (juce::MidiMessage::noteOff (1 + rng.nextInt (16), 30 + rng.nextInt (50)), rng.nextInt (256)); break;
+            case 5: midi.addEvent (juce::MidiMessage::controllerEvent (1 + rng.nextInt (16), rng.nextInt (128), rng.nextInt (128)), rng.nextInt (256)); break;
+            case 6: proc.padPressed (rng.nextInt (kNumPads), rng.nextBool()); break;
+            case 7: proc.keysNote (rng.nextInt (37) - 12, rng.nextBool()); break;
+            case 8: proc.setPadMode (rng.nextBool() ? PadMode::hold : PadMode::oneShot); proc.setVoiceMode (rng.nextBool() ? VoiceMode::mono : VoiceMode::poly); break;
+            case 9: proc.setVelocity (rng.nextBool()); proc.setKeysMode (rng.nextBool()); proc.setKeysOctave (rng.nextInt (9) - 4); break;
+            case 10:
+            {
+                FlipSettings f = s.flip;
+                f.semitones = rng.nextInt (25) - 12; f.cents = rng.nextInt (101) - 50;
+                f.targetBpm = rng.nextBool() ? 0.0 : s.sourceBpm() * any (0.3f, 3.0f);
+                f.keyLock = rng.nextInt (4) != 0; f.reverse = rng.nextInt (4) == 0;
+                proc.setFlip (f);
+                break;
+            }
+            case 11: proc.setPadParam ((PadParam) rng.nextInt (8), any (-30.0f, 30.0f)); break;
+            case 12: proc.setPadParam ((PadParam) rng.nextInt (8), any (-1.0f, 2.0f)); break;
+            case 13: proc.setCue (rng.nextInt (kNumPads), rng.nextInt (8) == 0 ? -1.0 : any (-5.0f, (float) s.lengthSeconds + 5.0f)); break;
+            case 14: proc.setCueEnd (rng.nextInt (kNumPads), any (-1.0f, (float) s.lengthSeconds + 5.0f)); break;
+            case 15: proc.setAutosetMode ((AutosetMode) rng.nextInt (4)); proc.autoset(); break;
+            case 16: proc.setSliceBeats (any (0.1f, 20.0f)); proc.shiftSlicer (rng.nextInt (3) - 1); break;
+            case 17: proc.pushUndo(); if (rng.nextBool()) proc.undo(); else proc.redo(); break;
+            case 18: proc.toggleRecord(); break;
+            case 19: if (rng.nextInt (6) == 0) proc.clearTake(); else proc.setQuantize (rng.nextBool()); break;
+            case 20: proc.setChopPlaying (rng.nextBool()); break;
+            case 21: proc.setPreviewPlaying (rng.nextBool()); proc.seek (rng.nextDouble()); break;
+            case 22: if (rng.nextInt (5) == 0) proc.deleteSelectedPads(); else proc.selectPad (rng.nextInt (kNumPads), rng.nextBool()); break;
+            case 23: proc.selectAll(); break;
+            case 24: proc.perform ({ (Control) (1 + rng.nextInt ((int) Control::count - 1)), rng.nextInt (kNumPads) }, rng.nextFloat()); break;
+            case 25: proc.dispatchMidiActions(); break;
+            case 26: if (rng.nextInt (40) == 0) { midi.addEvent (juce::MidiMessage::allNotesOff (1), 0); } break;
+            case 27: if (rng.nextInt (30) == 0) proc.setShownBpm (s.analysis.bpm * (rng.nextBool() ? 0.5 : 1.0)); break;
+            case 28: if (rng.nextInt (200) == 0) proc.renderNow(); break;
+            case 29: if (rng.nextInt (100) == 0) proc.prepareToPlay (rng.nextBool() ? 96000.0 : 44100.0, 64 + rng.nextInt (2048)); break;
+        }
+
+        const int n = 1 + rng.nextInt (rng.nextInt (8) == 0 ? 4096 : 1024);
+        juce::AudioBuffer<float> view (buf.getArrayOfWritePointers(), 2, 0, n);
+        juce::MidiBuffer m;
+        for (const auto e : midi) if (e.samplePosition < n) m.addEvent (e.getMessage(), e.samplePosition);
+        midi.clear();
+        proc.processBlock (view, m);
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < n; ++i)
+            {
+                const float x = view.getSample (c, i);
+                if (! std::isfinite (x) || std::abs (x) > 64.0f) sane = false;
+                peak = juce::jmax (peak, std::abs (x));
+            }
+        if (! sane) { std::cout << "bad output at step " << step << "\n"; break; }
+    }
+
+    proc.renderNow();
+    juce::MemoryBlock state;
+    proc.getStateInformation (state);
+    CrateProcessor again;
+    again.setStateInformation (state.getData(), (int) state.getSize());
+    waitForReady (again);
+    const auto s = proc.snapshot(), s2 = again.snapshot();
+    auto close = [] (const PadParams& a, const PadParams& b)
+    {
+        return std::abs (a.start - b.start) < 1e-9 && std::abs (a.end - b.end) < 1e-9 && std::abs (a.level - b.level) < 1e-5f
+            && std::abs (a.attack - b.attack) < 1e-5f && std::abs (a.release - b.release) < 1e-5f && a.semitones == b.semitones
+            && std::abs (a.tempo - b.tempo) < 1e-5f && std::abs (a.filter - b.filter) < 1e-5f && a.reverse == b.reverse && a.favourite == b.favourite;
+    };
+    bool same = true;
+    for (int i = 0; i < kNumPads; ++i) same = same && close (s.pads[(size_t) i], s2.pads[(size_t) i]);
+    for (int i = 0; i < kNumPads && ! same; ++i)
+    {
+        const auto& a = s.pads[(size_t) i]; const auto& b = s2.pads[(size_t) i];
+        if (close (a, b)) continue;
+        std::cout.precision (17);
+        std::cout << "  pad " << i + 1 << ": start " << a.start << "/" << b.start << " end " << a.end << "/" << b.end << " level " << a.level << "/" << b.level
+                  << " att " << a.attack << "/" << b.attack << " rel " << a.release << "/" << b.release << " semis " << a.semitones << "/" << b.semitones
+                  << " tempo " << a.tempo << "/" << b.tempo << " filter " << a.filter << "/" << b.filter << " rev " << a.reverse << "/" << b.reverse
+                  << " fav " << a.favourite << "/" << b.favourite << "\n";
+    }
+    std::cout << "seed " << seed << ": " << steps << " steps, peak " << peak << ", output " << (sane ? "sane" : "BAD")
+              << ", state round-trip " << (same ? "ok" : "DIFFERENT") << "\n";
+    return sane && same ? 0 : 2;
+}
+
 // How much CPU 8 pitched pads ringing at once take.
 static int runBench (const juce::File& wav, int voicesAtOnce)
 {
@@ -629,6 +790,11 @@ int main (int argc, char* argv[])
                              juce::String (argv[6]).getIntValue() != 0);
     if (mode == "chop" && argc >= 4)
         return runChop (cwd.getChildFile (argv[2]), cwd.getChildFile (argv[3]), argc > 4 && juce::String (argv[4]) == "flip");
+    if (mode == "keys")
+        return runKeys (cwd.getChildFile (argv[2]));
+    if (mode == "fuzz")
+        return runFuzz (cwd.getChildFile (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 1,
+                        argc > 4 ? juce::String (argv[4]).getIntValue() : 3000);
     if (mode == "bench")
         return runBench (cwd.getChildFile (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 8);
     if (mode == "autoset")
