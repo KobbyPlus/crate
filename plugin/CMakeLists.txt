@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(CratePlugin VERSION 0.3.0 LANGUAGES C CXX)
+project(CratePlugin VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,7 +59,9 @@ juce_add_binary_data(CrateAssets
         assets/logo.png
         assets/Inter-Regular.ttf
         assets/Inter-SemiBold.ttf
-        assets/Inter-ExtraBold.ttf)
+        assets/Inter-ExtraBold.ttf
+        assets/BarlowCondensed-SemiBold.ttf
+        assets/BarlowCondensed-Bold.ttf)
 
 # ---------- The plugin ----------
 set(CRATE_FORMATS VST3 Standalone)
@@ -94,6 +96,9 @@ target_sources(Crate PRIVATE
     src/Grabber.cpp
     src/Flip.cpp
     src/Pads.cpp
+    src/Sampler.cpp
+    src/Mapping.cpp
+    src/Waveform.cpp
     src/Theme.cpp)
 
 target_compile_definitions(Crate PUBLIC
@@ -231,7 +236,8 @@ if(CRATE_BUILD_TESTS)
     target_sources(CrateSelfTest PRIVATE
         tests/selftest_main.cpp
         src/PluginProcessor.cpp src/PluginEditor.cpp src/Analyzer.cpp
-        src/Tools.cpp src/Grabber.cpp src/Flip.cpp src/Pads.cpp src/Theme.cpp)
+        src/Tools.cpp src/Grabber.cpp src/Flip.cpp src/Pads.cpp src/Sampler.cpp src/Mapping.cpp
+        src/Waveform.cpp src/Theme.cpp)
     target_include_directories(CrateSelfTest PRIVATE src)
     target_compile_definitions(CrateSelfTest PRIVATE
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=1

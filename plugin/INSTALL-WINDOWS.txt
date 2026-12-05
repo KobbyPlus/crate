@@ -23,14 +23,17 @@ Using it
 - Split stems: click "Split stems". The first time it downloads the stems
   model (about 55 MB); a split takes a few minutes and runs in the background. Click a stem to mute
   it, right-click to solo it.
-- Pads: play them with the mouse, keys 1-8 and Q-I, or MIDI notes C3 and up.
+- Pads: play them with the mouse, keys Z X C V / A S D F / Q W E R / 1 2 3 4,
+  or MIDI notes C1 to D#2. To use your own keys or controller, hit Learn,
+  click a pad or knob, then press the key, hit the pad or turn the knob.
+  Find samples fills the pads; press it again for a different set.
   Hit Record, play the pads, hit Record again: your chop appears as its own
   WAV in the CHOP lane. Drag it (or the main waveform) into your DAW.
 - WAVs land in Documents\Crate Grabs, named with their BPM and key.
 - Click the BPM to copy it. "Play along with DAW" plays the beat in time with
   your project without dragging it in.
 
-If grabs start failing: menu (three dots) > Update yt-dlp.
+If grabs start failing: menu (three lines, top right) > Update yt-dlp.
 
 Crate.exe is the same thing as a standalone app, handy outside a DAW.
 Keep the crate-stems files next to Crate.exe; the plugin has its own copies

@@ -81,6 +81,15 @@ public:
     // Returns false when the end of the beat is reached.
     bool render (const juce::AudioBuffer<float>& source, double sourceRate,
                  const FlipSettings& settings, double sourceBpm,
+                 juce::AudioBuffer<float>& out, int numSamples, double& position)
+    {
+        return render (source, sourceRate, settings.tempoRatio (sourceBpm), settings.pitchFactor (sourceBpm),
+                       settings.reverse, out, numSamples, position);
+    }
+
+    // The same, with the speed (source seconds per output second) and pitch factor given directly.
+    bool render (const juce::AudioBuffer<float>& source, double sourceRate,
+                 double tempoRatio, double pitchFactor, bool reverse,
                  juce::AudioBuffer<float>& out, int numSamples, double& position);
 
     // Call when the position jumps or the settings change in a way that needs a fresh start.

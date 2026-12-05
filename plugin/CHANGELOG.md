@@ -1,5 +1,18 @@
 # Crate plugin changelog
 
+## 0.4.0
+
+- **New look.** One machined faceplate with a glass screen, rubber pads with light strips, real knobs, readouts in Barlow Condensed. Resize the window by dragging its corner, or pick a size in the menu (70% to 150%); everything scales together, so it looks the same at every size.
+- **Learn mappings.** Map any pad or control to a computer key, a MIDI pad or note, or a MIDI knob. Pads map one after another, so you can hit your controller's pads in order. Defaults: Z X C V / A S D F / Q W E R / 1 2 3 4 and MIDI C1 to D#2 (Serato and MPC standard). Saved once for every project. Unmapped MIDI notes now tell you what to do instead of doing something unexpected.
+- **Serato-style Autoset.** Find samples picks the best spots to sample on the beat and gives a new set every press; star pads to keep them. Also Slicer (with arrows and slice length), Random and Key shift pad.
+- **Per-pad sound.** Level, attack, release, filter, key (plus or minus 24), tempo (half to double, with x2 and 1/2) and reverse, on top of the deck. Pads can have an end. Shift-click or Select all to change several pads at once.
+- **Mono / Poly, Velocity and Keys mode** (play the selected pad chromatically from a MIDI keyboard, or from the computer keyboard with A as the original pitch and Z / X for octaves).
+- **Pads are a 4x4 grid** like an MPC and the MPK mini: pad 1 bottom left.
+- **Undo and redo** for pad edits (up to 100 steps, Ctrl+Z / Ctrl+Shift+Z).
+- **Zoomable waveform** coloured by frequency, with an overview strip, beat grid, and Shift to snap a flag to the beat.
+- Recorded chops now play back through the pad engine with the pads as they were when you recorded, so the WAV matches what you heard exactly.
+- Projects saved with 0.3 still open: their chop points come back as pads.
+
 ## 0.3.0
 
 - **Stems:** split a beat into Drums, Bass, Melody, Vocals, Guitar and Piano (Demucs v4, 6-stem). Click to mute, right-click to solo. Splits are cached per beat.

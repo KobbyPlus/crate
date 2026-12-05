@@ -11,9 +11,13 @@ juce::Typeface::Ptr typeface (Weight w)
     static juce::Typeface::Ptr regular  = juce::Typeface::createSystemTypefaceFor (CrateAssets::InterRegular_ttf,  (size_t) CrateAssets::InterRegular_ttfSize);
     static juce::Typeface::Ptr semibold = juce::Typeface::createSystemTypefaceFor (CrateAssets::InterSemiBold_ttf, (size_t) CrateAssets::InterSemiBold_ttfSize);
     static juce::Typeface::Ptr heavy    = juce::Typeface::createSystemTypefaceFor (CrateAssets::InterExtraBold_ttf, (size_t) CrateAssets::InterExtraBold_ttfSize);
+    static juce::Typeface::Ptr display  = juce::Typeface::createSystemTypefaceFor (CrateAssets::BarlowCondensedSemiBold_ttf, (size_t) CrateAssets::BarlowCondensedSemiBold_ttfSize);
+    static juce::Typeface::Ptr displayB = juce::Typeface::createSystemTypefaceFor (CrateAssets::BarlowCondensedBold_ttf, (size_t) CrateAssets::BarlowCondensedBold_ttfSize);
 
     switch (w)
     {
+        case Weight::display:     return display;
+        case Weight::displayBold: return displayB;
         case Weight::semibold:  return semibold;
         case Weight::extrabold: return heavy;
         case Weight::regular:   break;
@@ -25,6 +29,36 @@ juce::Typeface::Ptr typeface (Weight w)
 juce::Font font (float height, Weight weight)
 {
     return juce::Font (juce::FontOptions (typeface (weight)).withHeight (height));
+}
+
+void drawRaised (juce::Graphics& g, juce::Rectangle<float> r, float radius, juce::Colour base, bool pressed)
+{
+    g.setColour (juce::Colours::black.withAlpha (0.45f));
+    g.fillRoundedRectangle (r.translated (0.0f, pressed ? 0.5f : 1.5f), radius);
+    g.setGradientFill (juce::ColourGradient (base.brighter (pressed ? 0.02f : 0.12f), 0.0f, r.getY(),
+                                             base.darker (pressed ? 0.05f : 0.18f), 0.0f, r.getBottom(), false));
+    g.fillRoundedRectangle (r, radius);
+    g.setColour (light.withAlpha (pressed ? 0.03f : 0.09f));
+    g.drawRoundedRectangle (r.reduced (0.5f), radius, 1.0f);
+    if (! pressed)
+    {
+        g.setColour (light.withAlpha (0.10f));
+        g.fillRect (r.reduced (radius, 0.0f).withHeight (1.0f).translated (0.0f, 1.0f));
+    }
+}
+
+void drawRecessed (juce::Graphics& g, juce::Rectangle<float> r, float radius, juce::Colour fill)
+{
+    g.setColour (light.withAlpha (0.05f));               // the lit lower lip
+    g.fillRoundedRectangle (r.translated (0.0f, 1.0f), radius);
+    g.setColour (fill);
+    g.fillRoundedRectangle (r, radius);
+    juce::ColourGradient shade (juce::Colours::black.withAlpha (0.55f), 0.0f, r.getY(),
+                                juce::Colours::transparentBlack, 0.0f, r.getY() + juce::jmin (10.0f, r.getHeight() * 0.5f), false);
+    g.setGradientFill (shade);
+    g.fillRoundedRectangle (r, radius);
+    g.setColour (juce::Colours::black.withAlpha (0.6f));
+    g.drawRoundedRectangle (r.reduced (0.5f), radius, 1.0f);
 }
 
 juce::Image logo()
@@ -44,7 +78,7 @@ LookAndFeel::LookAndFeel()
     setColour (juce::TextEditor::focusedOutlineColourId, red.withAlpha (0.7f));
     setColour (juce::CaretComponent::caretColourId, red2);
 
-    setColour (juce::PopupMenu::backgroundColourId, ink2);
+    setColour (juce::PopupMenu::backgroundColourId, plate2);
     setColour (juce::PopupMenu::textColourId, light);
     setColour (juce::PopupMenu::headerTextColourId, mute);
     setColour (juce::PopupMenu::highlightedBackgroundColourId, purple);
@@ -60,22 +94,23 @@ juce::Typeface::Ptr LookAndFeel::getTypefaceForFont (const juce::Font& f)
     return typeface (f.isBold() ? Weight::semibold : Weight::regular);
 }
 
-void LookAndFeel::fillTextEditorBackground (juce::Graphics& g, int w, int h, juce::TextEditor& ed)
+void LookAndFeel::fillTextEditorBackground (juce::Graphics& g, int w, int h, juce::TextEditor&)
 {
-    g.setColour (ed.findColour (juce::TextEditor::backgroundColourId));
-    g.fillRoundedRectangle (juce::Rectangle<float> (0, 0, (float) w, (float) h), 10.0f);
+    drawRecessed (g, juce::Rectangle<float> (0, 0, (float) w, (float) h - 1.0f), 7.0f);
 }
 
 void LookAndFeel::drawTextEditorOutline (juce::Graphics& g, int w, int h, juce::TextEditor& ed)
 {
-    const bool focused = ed.hasKeyboardFocus (true) && ! ed.isReadOnly();
-    g.setColour (focused ? red.withAlpha (0.65f) : line2);
-    g.drawRoundedRectangle (juce::Rectangle<float> (0, 0, (float) w, (float) h).reduced (0.5f), 10.0f, focused ? 1.5f : 1.0f);
+    if (ed.hasKeyboardFocus (true) && ! ed.isReadOnly())
+    {
+        g.setColour (red.withAlpha (0.7f));
+        g.drawRoundedRectangle (juce::Rectangle<float> (0, 0, (float) w, (float) h - 1.0f).reduced (0.5f), 7.0f, 1.2f);
+    }
 }
 
 void LookAndFeel::drawPopupMenuBackground (juce::Graphics& g, int w, int h)
 {
-    g.fillAll (ink2);
+    g.fillAll (plate2);
     g.setColour (line2);
     g.drawRect (0, 0, w, h);
 }

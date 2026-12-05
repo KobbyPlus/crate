@@ -6,6 +6,9 @@
 #include "Grabber.h"
 #include "Flip.h"
 #include "Pads.h"
+#include "Sampler.h"
+#include "Mapping.h"
+#include "Waveform.h"
 
 namespace crate
 {
@@ -28,7 +31,7 @@ struct Snapshot
     GrabInfo info;
     Analysis analysis;
     double shownBpm = 0.0;   // analysis.bpm, or the half/double the user picked
-    std::shared_ptr<const std::vector<float>> peaks;     // of what's playing (the original, or the stem mix)
+    std::shared_ptr<const WaveDetail> wave;              // of what's playing (the original, or the stem mix)
     double lengthSeconds = 0.0;
 
     FlipSettings flip;
@@ -38,16 +41,24 @@ struct Snapshot
 
     StemsState stemsState = StemsState::none;
 
-    std::array<double, kNumPads> cues {};
-    PadMode padMode = PadMode::hold;
-    int activePad = -1;
+    PadBank pads;
+    SamplerSettings sampler;
+    int selectedPad = 0;
+    int selection = 1;            // bit per selected pad (Shift-click picks more than one)
+    bool keysMode = false;
+    int keysOctave = 0;
+    AutosetMode autosetMode = AutosetMode::findSamples;
+    double sliceBeats = 4.0;
+    bool canUndo = false, canRedo = false;
+    int activeMask = 0;           // bit per pad that's sounding
+    double firstBeat = -1.0;      // where the beat grid starts (seconds), -1 if unknown
     RecordState recordState = RecordState::off;
     double recordSeconds = 0.0;
     bool quantize = true;
     bool hasTake = false;
     EditState chopState = EditState::none;
     juce::File chopFile;
-    std::shared_ptr<const std::vector<float>> chopPeaks;
+    std::shared_ptr<const WaveDetail> chopWave;
     double chopSeconds = 0.0;
 
     int version = 0;
@@ -59,8 +70,11 @@ struct Snapshot
 
 class EditRenderer;
 
+enum class PadParam { level, attack, release, filter, semitones, tempo, reverse, favourite };
+
 class CrateProcessor : public juce::AudioProcessor,
-                       public GrabSink
+                       public GrabSink,
+                       private juce::Timer
 {
 public:
     CrateProcessor();
@@ -108,6 +122,8 @@ public:
     void showMessage (const juce::String& message);  // a quick note in the status line
 
     juce::Array<RecentGrab> getRecent() const;
+    double getUiScale();                 // the editor's size, remembered for every project
+    void setUiScale (double scale);
 
     void setPreviewPlaying (bool shouldPlay);
     bool isPreviewPlaying() const { return previewing.load(); }
@@ -121,6 +137,10 @@ public:
 
     void setShownBpm (double bpm);
 
+    // Where the newest pad voice is: its pad and seconds along the original beat (-1 when no pad plays).
+    int getShownPad() const { return shownPad.load(); }
+    double getShownSeconds() const { return shownSeconds.load(); }
+
     // ---- Flip (key / tempo / reverse / stems)
     FlipSettings getFlip() const;
     void setFlip (const FlipSettings& newSettings);
@@ -129,10 +149,43 @@ public:
     void splitStems();
 
     // ---- Pads
-    void padPressed (int pad, bool down);          // from the UI; safe from any thread
-    void setCue (int pad, double seconds);         // seconds along the original beat, < 0 clears
-    void findChops (ChopMode mode);
-    void setPadMode (PadMode m) { padMode.store ((int) m); bump(); }
+    // From the UI; safe from any thread. semitones/velocity are for Keys mode and MIDI.
+    void padPressed (int pad, bool down, int semitones = 0, float velocity = 1.0f);
+    void keysNote (int semitonesFromC, bool down);  // the computer keyboard as a piano, Keys mode
+
+    PadBank getPads() const;
+    void setPads (const PadBank&);                  // replaces them (call pushUndo() first if it should be undoable)
+    void setCue (int pad, double seconds);          // seconds along the original beat, < 0 clears the pad
+    void setCueEnd (int pad, double seconds);       // < 0 removes the end
+    void setPadParam (PadParam, float value);       // applies to every selected pad
+    void deleteSelectedPads();
+    void selectPad (int pad, bool addToSelection);
+    void selectAll();
+
+    void autoset();                                 // Find Samples / Slicer / Random / Key Shift Pad, like Serato's Autoset
+    void setAutosetMode (AutosetMode m);
+    void setSliceBeats (double beats);
+    void shiftSlicer (int direction);
+
+    void setPadMode (PadMode m);
+    void setVoiceMode (VoiceMode m);
+    void setVelocity (bool on);
+    void setKeysMode (bool on);
+    void setKeysOctave (int octave);
+
+    void pushUndo();                                // before a change the user can undo
+    void undo();
+    void redo();
+
+    // ---- Mapping (message thread)
+    const Mappings& getMappings() const { return mappings; }
+    void bind (const Source& s, const Target& t);
+    void clearMapping (const Target& t);
+    void resetMappings();
+    void perform (const Target& t, float value);    // what a mapped key or knob does (value 0..1 for knobs)
+    // The last MIDI note or knob that came in, for learning. Returns false if nothing new since `seq`.
+    bool lastMidi (int& seq, Source& source) const;
+    void dispatchMidiActions();                     // runs knob/button moves queued by the audio thread
 
     // ---- Recording a chop
     void toggleRecord();
@@ -155,7 +208,7 @@ public:
         bool hadEdit = false, hadChop = false;
         juce::File editFile, chopFile;
         std::shared_ptr<juce::AudioBuffer<float>> chopAudio;
-        std::shared_ptr<const std::vector<float>> chopPeaks;
+        std::shared_ptr<const WaveDetail> chopWave;
         double rate = 44100.0;
         juce::String error;
     };
@@ -175,8 +228,13 @@ private:
     void bump() { ++version; }
     void addToRecent (const GrabInfo& info, const Analysis& analysis);
     juce::PropertiesFile& settings();
-    void handlePad (int pad, bool down, int sampleOffset);
-    double axisOf (double cueSeconds) const;   // audio thread
+    void timerCallback() override { dispatchMidiActions(); }
+    void handlePad (int pad, bool down, int semitones, float velocity, int sampleOffset);   // audio thread
+    void handleMidi (const juce::MidiMessage&, int sampleOffset);                           // audio thread
+    void queueAction (const Target& t, float value);                                       // audio thread
+    void changePads (std::function<void (PadBank&)> edit);
+    std::shared_ptr<const ChopAnalysis> chopAnalysis();
+    void changeFlipFor (std::function<void (FlipSettings&, double sourceBpm)> edit);
 
     Grabber grabber { *this };
     std::unique_ptr<juce::PropertiesFile> props;
@@ -186,7 +244,7 @@ private:
     GrabInfo info;
     Analysis analysis;
     double shownBpm = 0.0;
-    std::shared_ptr<const std::vector<float>> peaks;
+    std::shared_ptr<const WaveDetail> wave;
     std::atomic<int> version { 0 };
 
     // Playback (audio thread reads under audioLock).
@@ -200,12 +258,11 @@ private:
     std::atomic<double> pendingSeek { -1.0 };
     std::atomic<bool> previewing { false }, followHost { false }, hostPlaying { false };
     std::atomic<double> hostBpm { 0.0 };
-    int midiNote = -1;
 
     // The untouched beat, kept for when every stem is on.
     std::shared_ptr<juce::AudioBuffer<float>> originalAudio;
     double originalRate = 44100.0;
-    std::shared_ptr<const std::vector<float>> originalPeaks;
+    std::shared_ptr<const WaveDetail> originalWave;
     StemSet stemSet;
     StemsState stemsState = StemsState::none;
 
@@ -219,7 +276,7 @@ private:
     bool lastAudioReverse = false;
     bool restoringState = false;
     juce::File restoredEditFile, restoredChopFile;
-    bool restoredCues = false;
+    bool restoredPads = false;
 
     FlipSettings editSettings;
     EditState editState = EditState::none;
@@ -228,13 +285,40 @@ private:
     bool editDragged = false;
     std::unique_ptr<EditRenderer> renderer;
 
-    // Pads.
-    std::array<std::atomic<double>, kNumPads> cues;
-    std::atomic<int> padMode { (int) PadMode::hold };
-    std::atomic<int> activePad { -1 };
-    double padEndAxis = -1.0;                       // audio thread: one-shot stop point (seconds along the axis)
-    juce::AbstractFifo padFifo { 128 };
-    std::array<std::pair<int, bool>, 128> padQueue {};
+    // Pads. The UI side edits `pads` under padLock; the audio thread copies it into `audioPads`.
+    PadBank pads;
+    mutable juce::SpinLock padLock;
+    PadBank audioPads;
+    std::atomic<int> padMode { (int) PadMode::hold }, voiceMode { (int) VoiceMode::mono };
+    std::atomic<bool> velocityOn { false }, keysMode { false };
+    std::atomic<int> keysOctave { 0 }, selectedPad { 0 }, selection { 1 }, activeMask { 0 };
+    Sampler sampler;
+    std::atomic<int> shownPad { -1 };
+    std::atomic<double> shownSeconds { -1.0 };
+
+    struct PadMsg { int pad; bool down; int semitones; float velocity; };
+    juce::AbstractFifo padFifo { 256 };
+    std::array<PadMsg, 256> padQueue {};
+
+    AutosetMode autosetMode = AutosetMode::findSamples;
+    int autosetPress = 0;
+    double sliceBeats = 4.0, slicerStart = 0.0;
+    std::shared_ptr<const ChopAnalysis> analysisCache;
+    const void* analysisFor = nullptr;
+    double analysisBpm = 0.0;
+
+    std::vector<PadBank> undoStack, redoStack;
+
+    // Mapping.
+    Mappings mappings;
+    MidiMap midiMap;
+    struct ActionMsg { int target; float value; };
+    juce::AbstractFifo actionFifo { 256 };
+    std::array<ActionMsg, 256> actionQueue {};
+    std::array<int, 128> lastCcValue {};
+    std::array<bool, kNumPads> ccPadDown {};
+    std::atomic<int> midiSeq { 0 }, midiData { 0 };
+    std::array<int, 128> keysNoteDown {};          // which pad a Keys-mode MIDI note is playing (-1 = none)
 
     // Recording (audio thread appends under recLock).
     std::atomic<int> recordState { (int) RecordState::off };
@@ -253,7 +337,7 @@ private:
     FlipSettings chopSettings;
     int chopTakeId = 0;
     bool chopQuantize = true;
-    std::shared_ptr<const std::vector<float>> chopPeaks;
+    std::shared_ptr<const WaveDetail> chopWave;
     std::shared_ptr<juce::AudioBuffer<float>> chopAudio;   // audio thread reads under audioLock
     double chopRate = 44100.0;
     double chopPos = 0.0;

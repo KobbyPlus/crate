@@ -177,7 +177,7 @@ void FlipPlayer::fill (const juce::AudioBuffer<float>& src, bool reverse, juce::
 }
 
 bool FlipPlayer::render (const juce::AudioBuffer<float>& src, double sourceRate,
-                         const FlipSettings& s, double sourceBpm,
+                         double ratio, double pitch, bool reverse,
                          juce::AudioBuffer<float>& out, int numSamples, double& position)
 {
     const int len = src.getNumSamples();
@@ -185,12 +185,11 @@ bool FlipPlayer::render (const juce::AudioBuffer<float>& src, double sourceRate,
     if (stretch == nullptr || len < 2 || outChans == 0)
         return false;
 
-    const double ratio = s.tempoRatio (sourceBpm);
     const double step = ratio * sourceRate / hostRate; // source samples per output sample
 
-    if (s.reverse != lastReverse)
+    if (reverse != lastReverse)
     {
-        lastReverse = s.reverse;
+        lastReverse = reverse;
         needsSeek = true;
     }
 
@@ -198,7 +197,7 @@ bool FlipPlayer::render (const juce::AudioBuffer<float>& src, double sourceRate,
         return false;
 
     // Pure resample (no change, or key lock off): cheap and exact.
-    if (s.isPureResample (sourceBpm) || numSamples > (int) outL.size())
+    if (std::abs (pitch - ratio) < 1e-6 || numSamples > (int) outL.size())
     {
         needsSeek = true;
         const float* l = src.getReadPointer (0);
@@ -212,8 +211,8 @@ bool FlipPlayer::render (const juce::AudioBuffer<float>& src, double sourceRate,
             }
             const int idx = (int) position;
             const float frac = (float) (position - idx);
-            const int a = s.reverse ? len - 1 - idx : idx;
-            const int b = s.reverse ? juce::jmax (0, a - 1) : juce::jmin (len - 1, a + 1);
+            const int a = reverse ? len - 1 - idx : idx;
+            const int b = reverse ? juce::jmax (0, a - 1) : juce::jmin (len - 1, a + 1);
             const float vl = l[a] + (l[b] - l[a]) * frac;
             const float vr = r[a] + (r[b] - r[a]) * frac;
             out.setSample (0, i, outChans > 1 ? vl : 0.5f * (vl + vr));
@@ -229,7 +228,7 @@ bool FlipPlayer::render (const juce::AudioBuffer<float>& src, double sourceRate,
     if (needsSeek)
     {
         const int seekLen = juce::jmin ((int) scratchL.size(), stretch->outputSeekLength ((float) step));
-        fill (src, s.reverse, (juce::int64) position, seekLen);
+        fill (src, reverse, (juce::int64) position, seekLen);
         stretch->outputSeek (inPtrs, seekLen);
         feedPos = position + seekLen;
         feedFrac = 0.0;
@@ -238,13 +237,13 @@ bool FlipPlayer::render (const juce::AudioBuffer<float>& src, double sourceRate,
 
     // Feeding source-rate samples and playing them at the host rate shifts pitch by
     // sourceRate/hostRate, so fold that correction into the transpose.
-    stretch->setTransposeFactor ((float) (s.pitchFactor (sourceBpm) * sourceRate / hostRate));
+    stretch->setTransposeFactor ((float) (pitch * sourceRate / hostRate));
 
     const double want = numSamples * step + feedFrac;
     const int inCount = juce::jmin ((int) scratchL.size(), (int) want);
     feedFrac = want - inCount;
 
-    fill (src, s.reverse, (juce::int64) feedPos, inCount);
+    fill (src, reverse, (juce::int64) feedPos, inCount);
     stretch->process (inPtrs, inCount, outPtrs, numSamples);
     feedPos += inCount;
     position += numSamples * step;

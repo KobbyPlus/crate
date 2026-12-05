@@ -77,6 +77,11 @@ static int runReopen (const juce::File& wav)
         f.reverse = true;
         first.setFlip (f);
         first.renderEditNow();
+        first.selectPad (4, false);
+        first.setPadParam (PadParam::semitones, 5.0f);
+        first.setPadParam (PadParam::favourite, 1.0f);
+        first.setCueEnd (4, first.snapshot().pads[4].start + 0.5);
+        first.setPadMode (PadMode::oneShot);
         first.getStateInformation (state);
         std::cout << "first:  bpm " << first.snapshot().analysis.bpm << ", shown " << first.snapshot().shownBpm << ", state " << state.getSize() << " bytes\n";
     }
@@ -86,16 +91,21 @@ static int runReopen (const juce::File& wav)
     if (! waitForReady (second)) return 2;
     auto s = second.snapshot();
     std::cout << "second: bpm " << s.analysis.bpm << ", shown " << s.shownBpm << ", key " << Analyzer::keyName (s.analysis.key)
-              << ", peaks " << (s.peaks ? s.peaks->size() : 0) << ", file " << s.info.audioFile.getFileName() << "\n"
+              << ", wave bins " << (s.wave ? s.wave->bins.size() : 0) << ", file " << s.info.audioFile.getFileName() << "\n"
+              << "pad 5:  key " << s.pads[4].semitones << ", star " << s.pads[4].favourite << ", end " << (s.pads[4].end - s.pads[4].start)
+              << " s after start, one-shot " << (s.sampler.mode == PadMode::oneShot) << "\n"
               << "flip:   semitones " << s.flip.semitones << ", reverse " << s.flip.reverse
               << ", edit " << (s.editState == EditState::ready ? "ready: " + s.editFile.getFileName() : juce::String ("not ready")) << "\n";
-    return s.shownBpm > 0 && s.peaks != nullptr && s.flip.semitones == -1 && s.flip.reverse && s.editState == EditState::ready ? 0 : 2;
+    const bool padsOk = s.pads[4].semitones == 5 && s.pads[4].favourite && std::abs (s.pads[4].end - s.pads[4].start - 0.5) < 1e-6
+                        && s.sampler.mode == PadMode::oneShot;
+    return s.shownBpm > 0 && s.wave != nullptr && s.flip.semitones == -1 && s.flip.reverse && s.editState == EditState::ready && padsOk ? 0 : 2;
 }
 
-// Renders audio through processBlock: preview, MIDI trigger, and stopping at the end.
+// Renders audio through processBlock: preview, MIDI pads, Keys mode, mapping, mono/poly, and stopping at the end.
 static int runAudio (const juce::File& wav)
 {
     CrateProcessor proc;
+    proc.resetMappings();
     RecentGrab r;
     r.info.audioFile = wav;
     proc.reopen (r);
@@ -104,38 +114,78 @@ static int runAudio (const juce::File& wav)
     proc.prepareToPlay (44100.0, 512);
     juce::AudioBuffer<float> buf (2, 512);
     juce::MidiBuffer midi;
-    auto block = [&] { midi.clear(); proc.processBlock (buf, midi); return buf.getRMSLevel (0, 0, 512); };
+    auto block = [&] { proc.processBlock (buf, midi); midi.clear(); return buf.getRMSLevel (0, 0, 512); };
+    auto loudest = [&] (int n) { float m = 0; for (int i = 0; i < n; ++i) m = juce::jmax (m, block()); return m; };
+    bool ok = true;
+    auto check = [&] (bool c, const juce::String& what) { std::cout << (c ? "  ok   " : "  FAIL ") << what << "\n"; ok = ok && c; };
 
     const float silent = block();
     proc.setPreviewPlaying (true);
-    float loud = 0; for (int i = 0; i < 40; ++i) loud = juce::jmax (loud, block());
+    const float loud = loudest (40);
     proc.setPreviewPlaying (false);
     const float stopped = block();
+    check (silent == 0.0f && loud > 0.01f && stopped == 0.0f, "preview plays and stops (" + juce::String (loud) + ")");
 
-    midi.addEvent (juce::MidiMessage::noteOn (1, 36, (juce::uint8) 100), 0);   // below the pad range: plays from the top
-    proc.processBlock (buf, midi);
-    float midiLoud = 0; for (int i = 0; i < 40; ++i) midiLoud = juce::jmax (midiLoud, block());
-    proc.setPreviewPlaying (false);
+    // C1..D#2 play pads 1-16, like Serato and an MPC.
+    midi.addEvent (juce::MidiMessage::noteOn (10, 38, (juce::uint8) 100), 0);   // D1 = pad 3
+    const float padLoud = loudest (20);
+    const int lit = proc.snapshot().activeMask;
+    midi.addEvent (juce::MidiMessage::noteOff (10, 38), 0);
+    block();
+    const float afterRelease = loudest (3);
+    check (padLoud > 0.01f && lit == (1 << 2) && afterRelease < 1e-4f && proc.snapshot().selectedPad == 2,
+           "MIDI D1 plays pad 3, selects it, stops on release (" + juce::String (padLoud) + ")");
 
-    midi.clear();
-    midi.addEvent (juce::MidiMessage::noteOn (1, 50, (juce::uint8) 100), 0);   // D3 = pad 3
-    proc.processBlock (buf, midi);
-    float padLoud = 0; for (int i = 0; i < 20; ++i) padLoud = juce::jmax (padLoud, block());
-    const int lit = proc.snapshot().activePad;
-    midi.clear();
-    midi.addEvent (juce::MidiMessage::noteOff (1, 50), 0);
-    proc.processBlock (buf, midi);
-    const float afterRelease = block();
-    std::cout << "pad 3 via MIDI: rms " << padLoud << ", lit pad " << lit + 1 << ", after release " << afterRelease << "\n";
-    if (padLoud < 0.01f || lit != 2 || afterRelease != 0.0f) return 2;
+    // An unmapped note does nothing until Keys mode is on; then it plays the selected pad, pitched.
+    midi.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 100), 0);
+    const float unmapped = loudest (10);
+    midi.addEvent (juce::MidiMessage::noteOff (1, 64), 0); block();
+    proc.setKeysMode (true);
+    midi.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 100), 0);
+    const float keys = loudest (20);
+    const int keysMask = proc.snapshot().activeMask;
+    midi.addEvent (juce::MidiMessage::noteOff (1, 64), 0); block();
+    const float keysOff = loudest (3);
+    proc.setKeysMode (false);
+    check (unmapped == 0.0f && keys > 0.01f && keysMask == (1 << 2) && keysOff < 1e-4f, "Keys mode plays the selected pad from the keyboard");
+
+    // Learn: map a note and a knob.
+    proc.bind ({ Source::Kind::note, 72, 1 }, { Control::pad, 7 });
+    proc.bind ({ Source::Kind::cc, 21, 0 }, { Control::padLevel, 0 });
+    midi.addEvent (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 100), 0);
+    loudest (2);
+    const int mapped = proc.snapshot().activeMask;
+    midi.addEvent (juce::MidiMessage::noteOff (1, 72), 0); block();
+    midi.addEvent (juce::MidiMessage::controllerEvent (3, 21, 0), 0); block();
+    proc.dispatchMidiActions();
+    const float level = proc.snapshot().pads[7].level;
+    check (mapped == (1 << 7) && level <= -39.9f, "learned note plays pad 8, learned knob turns its level down (" + juce::String (level) + " dB)");
+    proc.resetMappings();
+
+    // One-shot keeps playing after release; mono cuts the last hit, poly lets both ring.
+    proc.setPadMode (PadMode::oneShot);
+    midi.addEvent (juce::MidiMessage::noteOn (1, 36, (juce::uint8) 100), 0);
+    midi.addEvent (juce::MidiMessage::noteOff (1, 36), 100);
+    const float oneShot = loudest (6);
+    midi.addEvent (juce::MidiMessage::noteOn (1, 37, (juce::uint8) 100), 0);
+    loudest (4);
+    const int monoMask = proc.snapshot().activeMask;
+    proc.setVoiceMode (VoiceMode::poly);
+    midi.addEvent (juce::MidiMessage::noteOn (1, 39, (juce::uint8) 100), 0);
+    loudest (4);
+    const int polyMask = proc.snapshot().activeMask;
+    check (oneShot > 0.01f && monoMask == (1 << 1) && polyMask == ((1 << 1) | (1 << 3)),
+           "one-shot rings past release; mono cuts, poly overlaps (" + juce::String (monoMask) + ", " + juce::String (polyMask) + ")");
+    midi.addEvent (juce::MidiMessage::allSoundOff (1), 0);
+    loudest (3);
+    proc.setPadMode (PadMode::hold);
+    proc.setVoiceMode (VoiceMode::mono);
 
     proc.seek (0.999);
+    proc.setPreviewPlaying (true);
     for (int i = 0; i < 400; ++i) block();
-    const bool endedByItself = ! proc.isPreviewPlaying();
-
-    std::cout << "idle rms " << silent << ", preview rms " << loud << ", after stop " << stopped
-              << ", midi-triggered rms " << midiLoud << ", stops at end " << endedByItself << "\n";
-    return (silent == 0.0f && loud > 0.01f && stopped == 0.0f && midiLoud > 0.01f && endedByItself) ? 0 : 2;
+    check (! proc.isPreviewPlaying(), "preview stops at the end");
+    return ok ? 0 : 2;
 }
 
 static void writeWav (const juce::File& f, const juce::AudioBuffer<float>& b, double sr)
@@ -217,7 +267,12 @@ static int runChop (const juce::File& wav, const juce::File& outFile, bool withF
     proc.reopen (r);
     if (! waitForReady (proc)) return 2;
 
-    proc.findChops (ChopMode::beats);
+    proc.setAutosetMode (AutosetMode::slicer);
+    proc.setSliceBeats (2.0);
+    proc.seek (0.0);
+    proc.autoset();
+    proc.selectPad (5, false);
+    proc.setPadParam (PadParam::reverse, 1.0f);     // pad 6 plays its slice backwards
     if (withFlip)
     {
         FlipSettings f;
@@ -269,21 +324,140 @@ static int runChop (const juce::File& wav, const juce::File& outFile, bool withF
     {
         const double t = std::round (h.t / grid) * grid;
         const int o = (int) std::lround (t * rate) + (int) (0.01 * rate);   // skip the 3 ms fade
-        const int src = (int) std::lround (s.cues[(size_t) h.pad] * rate) + (int) (0.01 * rate);
+        const auto& pad = s.pads[(size_t) h.pad];
+        const bool rev = pad.reverse;
+        const int src = rev ? (int) std::lround (pad.end * rate) - (int) (0.01 * rate)
+                            : (int) std::lround (pad.start * rate) + (int) (0.01 * rate);
         double err = 0, ref = 0;
         for (int i = 0; i < (int) (0.1 * rate); ++i)
         {
-            const float x = chop.getSample (0, o + i), y = orig.getSample (0, src + i);
+            const float x = chop.getSample (0, o + i), y = orig.getSample (0, rev ? src - i : src + i);
             err += (x - y) * (x - y);
             ref += y * y;
         }
         const double snr = 10.0 * std::log10 (ref / juce::jmax (1e-12, err));
-        std::cout << "  pad " << h.pad + 1 << " at " << t << " s: matches its chop point at " << s.cues[(size_t) h.pad]
-                  << " s with " << (int) snr << " dB SNR\n";
+        std::cout << "  pad " << h.pad + 1 << " at " << t << " s: matches " << (rev ? "its slice backwards from " : "its start at ")
+                  << (rev ? pad.end : pad.start) << " s with " << (int) snr << " dB SNR\n";
         ok = ok && snr > 40.0;
     }
     std::cout << "expected length ~" << std::ceil (3.0 / grid - 1e-6) * grid << " s, got " << s.chopSeconds << " s\n";
     return ok ? 0 : 2;
+}
+
+// Find samples, again for a new set, stars kept, Slicer, Random, Key shift pad, undo/redo.
+static int runAutoset (const juce::File& wav)
+{
+    CrateProcessor proc;
+    RecentGrab r;
+    r.info.audioFile = wav;
+    proc.reopen (r);
+    if (! waitForReady (proc)) return 2;
+    bool ok = true;
+    auto check = [&] (bool c, const juce::String& what) { std::cout << (c ? "  ok   " : "  FAIL ") << what << "\n"; ok = ok && c; };
+    auto starts = [] (const PadBank& b) { juce::StringArray s; for (auto& p : b) s.add (p.empty() ? "-" : juce::String (p.start, 2)); return s.joinIntoString (" "); };
+
+    auto s = proc.snapshot();
+    const double beat = 60.0 / s.sourceBpm();
+    int filled = 0, onBeat = 0;
+    for (const auto& p : s.pads)
+    {
+        if (p.empty()) continue;
+        ++filled;
+        const double off = std::fmod (p.start + 0.006 - s.firstBeat + 100 * beat, beat);
+        if (juce::jmin (off, beat - off) < 0.05) ++onBeat;
+    }
+    std::cout << "first set: " << starts (s.pads) << "\n";
+    check (filled == kNumPads && onBeat >= 14, "a fresh beat gets 16 pads on the beat (" + juce::String (onBeat) + " on the beat)");
+    bool sorted = true;
+    for (int i = 1; i < kNumPads; ++i) sorted = sorted && s.pads[(size_t) i].start > s.pads[(size_t) i - 1].start;
+    check (sorted, "pads run in time order");
+
+    proc.selectPad (3, false);
+    proc.setPadParam (PadParam::favourite, 1.0f);
+    const double starred = proc.snapshot().pads[3].start;
+    proc.autoset();
+    const auto second = proc.snapshot().pads;
+    proc.autoset();
+    const auto third = proc.snapshot().pads;
+    std::cout << "second:    " << starts (second) << "\nthird:     " << starts (third) << "\n";
+    int changed = 0;
+    for (int i = 0; i < kNumPads; ++i) if (std::abs (second[(size_t) i].start - third[(size_t) i].start) > 1e-6) ++changed;
+    check (second[3].start == starred && third[3].start == starred && third[3].favourite, "the starred pad stays put");
+    check (changed >= 6, "pressing again gives a different set (" + juce::String (changed) + " pads moved)");
+
+    proc.undo();
+    check (proc.snapshot().pads == second, "undo brings the last set back");
+    proc.redo();
+    check (proc.snapshot().pads == third, "redo");
+
+    proc.setAutosetMode (AutosetMode::slicer);
+    proc.setSliceBeats (1.0);
+    proc.seek (0.25);
+    proc.autoset();
+    s = proc.snapshot();
+    bool even = true;
+    double prev = -1;
+    for (int i = 0; i < kNumPads; ++i)
+    {
+        const auto& p = s.pads[(size_t) i];
+        if (i == 3) continue;   // still starred
+        even = even && p.hasEnd() && std::abs (p.end - p.start - beat) < 1e-6 && (prev < 0 || p.start > prev);
+        prev = p.start;
+    }
+    check (even, "Slicer: one-beat slices with ends, from " + juce::String (s.pads[0].start, 2) + " s");
+    const double before = s.pads[0].start;
+    proc.shiftSlicer (1);
+    check (std::abs (proc.snapshot().pads[0].start - before - beat) < 1e-6, "the arrow moves the slices one slice on");
+
+    proc.setAutosetMode (AutosetMode::random);
+    proc.autoset();
+    const auto rnd = proc.snapshot().pads;
+    proc.autoset();
+    check (rnd != proc.snapshot().pads, "Random rerolls");
+
+    proc.selectPad (6, false);
+    proc.setAutosetMode (AutosetMode::keyShift);
+    proc.autoset();
+    s = proc.snapshot();
+    bool spread = true;
+    for (int i = 0; i < kNumPads; ++i)
+        if (i != 3) spread = spread && std::abs (s.pads[(size_t) i].start - s.pads[6].start) < 1e-9 && s.pads[(size_t) i].semitones == i - 8 + s.pads[6].semitones - (6 - 8);
+    check (spread, "Key shift pad spreads one chop a semitone apart");
+    return ok ? 0 : 2;
+}
+
+// How much CPU 8 pitched pads ringing at once take.
+static int runBench (const juce::File& wav, int voicesAtOnce)
+{
+    CrateProcessor proc;
+    RecentGrab r;
+    r.info.audioFile = wav;
+    proc.reopen (r);
+    if (! waitForReady (proc)) return 2;
+    proc.setVoiceMode (VoiceMode::poly);
+    proc.setPadMode (PadMode::oneShot);
+    auto bank = proc.getPads();
+    for (auto& p : bank) { p.semitones = 3; p.tempo = 1.2f; p.end = -1.0; }
+    proc.setPads (bank);
+    proc.prepareToPlay (48000.0, 256);
+    juce::AudioBuffer<float> buf (2, 256);
+    juce::MidiBuffer midi;
+    const int blocks = 48000 * 10 / 256;
+    double worst = 0;
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    for (int i = 0; i < blocks; ++i)
+    {
+        if (i % 40 == 0)
+            for (int p = 0; p < voicesAtOnce; ++p) midi.addEvent (juce::MidiMessage::noteOn (1, 36 + p, (juce::uint8) 100), p * 4);
+        const auto b0 = juce::Time::getMillisecondCounterHiRes();
+        proc.processBlock (buf, midi);
+        worst = juce::jmax (worst, juce::Time::getMillisecondCounterHiRes() - b0);
+        midi.clear();
+    }
+    const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+    std::cout << voicesAtOnce << " pitched hits at once: 10 s of audio in " << (int) ms << " ms (" << 10000.0 / ms << "x real time), worst block "
+              << worst << " ms of " << 256 / 48.0 << " ms\n";
+    return 0;
 }
 
 // Splits stems through the real Grabber/processor path using whatever crate-stems the Tools find
@@ -329,7 +503,8 @@ static int runShot (const juce::File& out, const juce::File& wav, const juce::Fi
 {
     CrateProcessor proc;
 
-    if (state == "loaded" && wav.existsAsFile())
+    const bool learnShot = state == "learn";
+    if ((state == "loaded" || learnShot) && wav.existsAsFile())
     {
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
@@ -352,7 +527,7 @@ static int runShot (const juce::File& out, const juce::File& wav, const juce::Fi
         proc.grabFinished (std::move (g));
         proc.seek (0.37);
 
-        if (state == "loaded")
+        if (state == "loaded" || learnShot)
         {
             // Stand-in stems so the stems row shows its toggles.
             StemSet set;
@@ -384,6 +559,15 @@ static int runShot (const juce::File& out, const juce::File& wav, const juce::Fi
             for (int p : { 0, 3, 0, 5, 2, 7, 1, 4 }) { proc.padPressed (p, true); runFor (0.21); proc.padPressed (p, false); runFor (0.2); }
             proc.toggleRecord();
             proc.renderNow();
+            proc.selectPad (5, false);
+            proc.setPadParam (PadParam::semitones, 3.0f);
+            proc.setPadParam (PadParam::filter, -0.35f);
+            proc.setPadParam (PadParam::release, 0.18f);
+            proc.setPadParam (PadParam::favourite, 1.0f);
+            proc.setCueEnd (5, proc.snapshot().pads[5].start + 0.8);
+            proc.selectPad (9, false);
+            proc.setPadParam (PadParam::reverse, 1.0f);
+            proc.selectPad (5, false);
             proc.padPressed (3, true);
             proc.processBlock (b, m);
             proc.seek (0.37);
@@ -400,7 +584,11 @@ static int runShot (const juce::File& out, const juce::File& wav, const juce::Fi
 
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     if (auto* ce = dynamic_cast<CrateEditor*> (ed.get()))
+    {
+        ce->setSize (kBaseW, kBaseH);
+        if (learnShot) ce->setLearnForTest (true, { Control::pad, 4 });
         ce->refreshNow();
+    }
 
     auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);
     out.deleteFile();
@@ -430,6 +618,10 @@ int main (int argc, char* argv[])
                              juce::String (argv[6]).getIntValue() != 0);
     if (mode == "chop" && argc >= 4)
         return runChop (cwd.getChildFile (argv[2]), cwd.getChildFile (argv[3]), argc > 4 && juce::String (argv[4]) == "flip");
+    if (mode == "bench")
+        return runBench (cwd.getChildFile (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 8);
+    if (mode == "autoset")
+        return runAutoset (cwd.getChildFile (argv[2]));
     if (mode == "stems")
         return runStems (cwd.getChildFile (argv[2]));
     if (mode == "audio")

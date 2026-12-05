@@ -18,9 +18,21 @@ inline const juce::Colour dim     { 0xff6F6294 };
 inline const juce::Colour line    = light.withAlpha (0.08f);
 inline const juce::Colour line2   = light.withAlpha (0.14f);
 
-enum class Weight { regular, semibold, extrabold };
+// The faceplate: a machined panel with one glass screen in it.
+inline const juce::Colour plate   { 0xff110B34 };   // the panel itself
+inline const juce::Colour plate2  { 0xff17104A };   // raised parts (knob caps, keys)
+inline const juce::Colour groove  { 0xff07041A };   // recessed seams between sections
+inline const juce::Colour glass   { 0xff070519 };   // the screen
+inline const juce::Colour keyText { 0xffC79BFF };   // the key letter
+inline const juce::Colour midBand { 0xff9B5CF0 };   // waveform mids (lows are red2, highs light)
+
+enum class Weight { regular, semibold, extrabold, display, displayBold };
 
 juce::Font font (float height, Weight weight = Weight::regular);
+
+// Raised key-cap fill, recessed screen fill.
+void drawRaised (juce::Graphics&, juce::Rectangle<float>, float radius, juce::Colour base, bool pressed = false);
+void drawRecessed (juce::Graphics&, juce::Rectangle<float>, float radius, juce::Colour fill = glass);
 juce::Image logo();
 
 // Flat, dark controls that match the extension's panel.
