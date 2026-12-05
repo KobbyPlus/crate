@@ -135,10 +135,9 @@ if(CRATE_STEMS)
 
     # Download only; neither project's own CMake is run (SOURCE_SUBDIR points nowhere).
     if(NOT CRATE_EIGEN_PATH)
+        # The exact Eigen commit demucs.cpp is developed against (Eigen 3.4.0 is too old for it on MSVC/clang).
         FetchContent_Declare(eigen
-            GIT_REPOSITORY https://gitlab.com/libeigen/eigen.git
-            GIT_TAG 3.4.0
-            GIT_SHALLOW TRUE
+            URL https://gitlab.com/libeigen/eigen/-/archive/dd8c71e62852b2fe429edb6682ac91fd1c578a26/eigen-dd8c71e62852b2fe429edb6682ac91fd1c578a26.tar.gz
             SOURCE_SUBDIR crate-download-only)
         FetchContent_MakeAvailable(eigen)
         set(CRATE_EIGEN_PATH ${eigen_SOURCE_DIR})
