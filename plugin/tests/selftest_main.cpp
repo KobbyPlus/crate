@@ -588,6 +588,17 @@ static int runShot (const juce::File& out, const juce::File& wav, const juce::Fi
         ce->setSize (kBaseW, kBaseH);
         if (learnShot) ce->setLearnForTest (true, { Control::pad, 4 });
         ce->refreshNow();
+        if (learnShot)
+        {
+            // In Learn, clicks on mappable things go to the overlay; the Done button and the menu still work.
+            ce->setVisible (true);
+            auto* done = ce->getComponentAt (1024, 27);
+            auto* menu = ce->getComponentAt (1086, 27);
+            auto* pad = ce->getComponentAt (kBaseW - 52, kBaseH - 70);
+            std::cout << "learn: done button " << (dynamic_cast<juce::Button*> (done) != nullptr ? "clickable" : "BLOCKED")
+                      << ", menu " << (dynamic_cast<juce::Button*> (menu) != nullptr ? "clickable" : "BLOCKED")
+                      << ", pad goes to " << (dynamic_cast<LearnOverlay*> (pad) != nullptr ? "learn" : "WRONG") << "\n";
+        }
     }
 
     auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);

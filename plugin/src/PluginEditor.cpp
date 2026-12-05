@@ -1290,6 +1290,13 @@ void LearnOverlay::paint (juce::Graphics& g)
     }
 }
 
+bool LearnOverlay::hitTest (int x, int y)
+{
+    for (const auto& s : spots)
+        if (boundsOf (s).contains (x, y)) return true;
+    return false;
+}
+
 void LearnOverlay::mouseUp (const juce::MouseEvent& e)
 {
     for (const auto& s : spots)
@@ -1514,6 +1521,7 @@ CrateEditor::CrateEditor (CrateProcessor& p) : juce::AudioProcessorEditor (p), p
         hintUntil = 0;
         learn.repaint();
         root.repaint();
+        grabKeyboardFocus();   // so Esc and the keys you press come here
     };
     learn.onClear = [this] (const Target& t)
     {
@@ -1767,7 +1775,7 @@ void CrateEditor::paintPlate (juce::Graphics& g)
 
         juce::String rightText = hint;
         if (learning && hint.isEmpty())
-            rightText = "Learn: click a pad or control, then press a key, hit a pad or turn a knob. Esc when you're done.";
+            rightText = "Learn: click a pad or control, then press a key, hit a pad or turn a knob. Click Done when you're finished.";
         g.setColour (learning ? keyText : dim);
         g.setFont (font (12.0f, learning ? Weight::semibold : Weight::regular));
         g.drawFittedText (rightText, right, juce::Justification::centredRight, 1, 0.8f);
@@ -1865,6 +1873,7 @@ void CrateEditor::refresh()
     undoButton.setEnabled (snap.canUndo);
     redoButton.setEnabled (snap.canRedo);
     learnButton.setLit (learning);
+    learnButton.setButtonText (learning ? "Done" : "Learn");
 
     if (snap.info.thumbFile != thumbFile)
     {
@@ -1928,7 +1937,12 @@ void CrateEditor::refresh()
     playButton.repaint();
     followButton.setToggleState (proc.getFollowHost(), juce::dontSendNotification);
 
-    if (learning) { learn.toFront (false); learn.repaint(); }
+    if (learning)
+    {
+        learn.toFront (false);
+        learnButton.toFront (false);   // stays clickable above the overlay
+        learn.repaint();
+    }
     root.repaint();
 }
 

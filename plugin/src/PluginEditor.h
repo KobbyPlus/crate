@@ -297,6 +297,7 @@ public:
 
     void paint (juce::Graphics&) override;
     void mouseUp (const juce::MouseEvent&) override;
+    bool hitTest (int x, int y) override;     // only the mappable spots catch clicks; the rest (like Done) work as normal
     juce::Rectangle<int> boundsOf (const Spot&) const;
 };
 

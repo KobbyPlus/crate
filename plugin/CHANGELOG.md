@@ -1,5 +1,9 @@
 # Crate plugin changelog
 
+## 0.4.1
+
+- Fixed: you couldn't leave Learn mode, because the Learn layer covered the Learn button. The button now reads Done while you're learning and always works.
+
 ## 0.4.0
 
 - **New look.** One machined faceplate with a glass screen, rubber pads with light strips, real knobs, readouts in Barlow Condensed. Resize the window by dragging its corner, or pick a size in the menu (70% to 150%); everything scales together, so it looks the same at every size.
