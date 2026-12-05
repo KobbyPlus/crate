@@ -174,8 +174,11 @@ int main (int argc, char* argv[])
     const auto modelFile = cwd.getChildFile (juce::String::fromUTF8 (argv[1]));
     const auto inFile = cwd.getChildFile (juce::String::fromUTF8 (argv[2]));
     const auto outDir = cwd.getChildFile (juce::String::fromUTF8 (argv[3]));
+    // Each worker needs roughly 1.5 GB, so size the pool by both cores and memory (leaving room for the DAW).
+    const int cores = juce::jmax (1, juce::SystemStats::getNumPhysicalCpus());
+    const int byMemory = juce::jmax (1, (juce::SystemStats::getMemorySizeInMegabytes() - 6000) / 1600);
     const int threads = argc > 4 ? juce::String (argv[4]).getIntValue()
-                                 : juce::jlimit (1, 6, (int) std::thread::hardware_concurrency() - 1);
+                                 : juce::jlimit (1, 6, juce::jmin (cores, byMemory));
 
     report (0.0f);
     Eigen::MatrixXf audio;

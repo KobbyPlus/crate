@@ -664,7 +664,7 @@ void StemsBar::paint (juce::Graphics& g)
         g.setColour (dim);
         g.setFont (font (12.0f));
         g.drawText (state == StemsState::failed ? juce::String ("Didn't work that time. Click to try again.")
-                                                : juce::String ("Drums, bass, melody, vocals, guitar and piano. Takes a minute or two the first time."),
+                                                : juce::String ("Drums, bass, melody, vocals, guitar and piano. Takes a few minutes; it runs in the background and is saved."),
                     getLocalBounds().withTrimmedLeft (splitButton().getRight() + 14), juce::Justification::centredLeft);
         return;
     }

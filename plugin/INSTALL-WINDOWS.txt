@@ -21,7 +21,7 @@ Using it
 - Crate saves the flipped version as a new WAV a moment after you stop
   adjusting. Drag the waveform into your DAW. The original stays untouched.
 - Split stems: click "Split stems". The first time it downloads the stems
-  model (about 55 MB); each split takes a minute or two. Click a stem to mute
+  model (about 55 MB); a split takes a few minutes and runs in the background. Click a stem to mute
   it, right-click to solo it.
 - Pads: play them with the mouse, keys 1-8 and Q-I, or MIDI notes C3 and up.
   Hit Record, play the pads, hit Record again: your chop appears as its own

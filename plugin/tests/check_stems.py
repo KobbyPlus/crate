@@ -44,7 +44,8 @@ except ImportError:
 def load(name):
     sr, x = wavfile.read(os.path.join(out, name + ".wav"))
     assert sr == 44100, sr
-    return x.astype(np.float64)
+    scale = {np.dtype(np.int16): 32768.0, np.dtype(np.int32): 2147483648.0}.get(x.dtype, 1.0)  # 24-bit reads as int32
+    return x.astype(np.float64) / scale
 
 def sdr(ref, est):
     n = min(len(ref), len(est))
