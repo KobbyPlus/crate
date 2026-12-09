@@ -116,6 +116,7 @@ public:
 
     void grab (const juce::String& url);
     void cancel();
+    void importFile (const juce::File& file);   // an audio or video file from your computer, instead of a link
     void updateHelpers();
     void reinstallHelpers();
     void reopen (const RecentGrab& item);

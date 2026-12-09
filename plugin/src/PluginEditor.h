@@ -304,6 +304,7 @@ public:
 
 class CrateEditor : public juce::AudioProcessorEditor,
                     public juce::DragAndDropContainer,
+                    public juce::FileDragAndDropTarget,
                     private juce::Timer
 {
 public:
@@ -317,15 +318,23 @@ public:
     void mouseDown (const juce::MouseEvent&) override;          // clicks anywhere hand the keys back to the pads
     void focusLost (FocusChangeType) override { releaseHeldKeys(); }
 
+    // Drop an audio or video file anywhere on Crate to load it instead of a link.
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override { fileHover = true; root.repaint(); }
+    void fileDragExit (const juce::StringArray&) override { fileHover = false; root.repaint(); }
+    void filesDropped (const juce::StringArray& files, int, int) override;
+
     // Used by the screenshot test.
     void refreshNow() { refresh(); }
     void setLearnForTest (bool on, Target t) { setLearn (on); learn.selected = t; refresh(); }
+    void setDropHoverForTest (bool on) { fileHover = on; root.repaint(); }
 
 private:
     struct Root : juce::Component
     {
-        std::function<void (juce::Graphics&)> painter;
+        std::function<void (juce::Graphics&)> painter, overPainter;
         void paint (juce::Graphics& g) override { if (painter) painter (g); }
+        void paintOverChildren (juce::Graphics& g) override { if (overPainter) overPainter (g); }
     };
 
     void timerCallback() override;
@@ -333,6 +342,8 @@ private:
     void layout();
     void paintPlate (juce::Graphics&);
     void grabOrCancel();
+    void openFile();
+    void paintDropTarget (juce::Graphics&);
     void showMenu();
     void showAutosetMenu();
     void showSliceMenu();
@@ -354,6 +365,9 @@ private:
     // Top bar.
     juce::TextEditor link;
     KeyButton grabButton { "Grab", KeyButton::Style::primary };
+    KeyButton openButton { "Open" };
+    std::unique_ptr<juce::FileChooser> chooser;
+    bool fileHover = false;
     KeyButton undoButton { "Undo" }, redoButton { "Redo" }, learnButton { "Learn" }, menuButton { "Menu" };
 
     // Deck.

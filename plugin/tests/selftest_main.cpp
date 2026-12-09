@@ -9,6 +9,7 @@
 
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Tools.h"
 #include <iostream>
 
 using namespace crate;
@@ -426,6 +427,33 @@ static int runAutoset (const juce::File& wav)
     return ok ? 0 : 2;
 }
 
+// Loading a file from the computer instead of a link: argv = files, each followed by the BPM it should find (0 = should fail).
+static int runImport (const juce::StringArray& args)
+{
+    bool ok = true;
+    for (int i = 0; i + 1 < args.size(); i += 2)
+    {
+        const juce::File f (args[i]);
+        const double want = args[i + 1].getDoubleValue();
+        CrateProcessor proc;
+        proc.importFile (f);
+        const bool ready = waitForReady (proc);
+        const auto s = proc.snapshot();
+        bool good;
+        if (want <= 0)
+            good = ! ready && s.status.stage == Stage::error;
+        else
+            good = ready && s.info.audioFile.existsAsFile() && s.info.audioFile.isAChildOf (Tools::grabsDir())
+                && s.info.audioFile.hasFileExtension ("wav") && std::abs (s.analysis.bpm - want) < 1.0 && s.wave != nullptr
+                && s.info.uploader == "From your computer";
+        std::cout << (good ? "  ok   " : "  FAIL ") << f.getFileName() << " -> "
+                  << (want <= 0 ? s.status.message : s.info.audioFile.getFileName() + " (" + juce::String (s.analysis.bpm, 1) + " BPM, "
+                                                     + Analyzer::keyShort (s.analysis.key) + ", title \"" + s.info.title + "\")") << "\n";
+        ok = ok && good;
+    }
+    return ok ? 0 : 2;
+}
+
 // The editor's keyboard handling: pad keys, Keys mode, learning a key, leaving Learn.
 static int runKeys (const juce::File& wav)
 {
@@ -665,6 +693,7 @@ static int runShot (const juce::File& out, const juce::File& wav, const juce::Fi
     CrateProcessor proc;
 
     const bool learnShot = state == "learn";
+    const bool dropShot = state == "drop";
     if ((state == "loaded" || learnShot) && wav.existsAsFile())
     {
         juce::AudioFormatManager fm;
@@ -748,6 +777,7 @@ static int runShot (const juce::File& out, const juce::File& wav, const juce::Fi
     {
         ce->setSize (kBaseW, kBaseH);
         if (learnShot) ce->setLearnForTest (true, { Control::pad, 4 });
+        if (dropShot) ce->setDropHoverForTest (true);
         ce->refreshNow();
         if (learnShot)
         {
@@ -790,6 +820,13 @@ int main (int argc, char* argv[])
                              juce::String (argv[6]).getIntValue() != 0);
     if (mode == "chop" && argc >= 4)
         return runChop (cwd.getChildFile (argv[2]), cwd.getChildFile (argv[3]), argc > 4 && juce::String (argv[4]) == "flip");
+    if (mode == "import")
+    {
+        juce::StringArray rest;
+        for (int i = 2; i < argc; ++i) rest.add (cwd.getChildFile (argv[i]).getFullPathName());
+        for (int i = 3; i < argc; i += 2) rest.set (i - 2, argv[i]);   // the BPMs aren't paths
+        return runImport (rest);
+    }
     if (mode == "keys")
         return runKeys (cwd.getChildFile (argv[2]));
     if (mode == "fuzz")

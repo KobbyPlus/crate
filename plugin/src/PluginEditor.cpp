@@ -1319,12 +1319,13 @@ CrateEditor::CrateEditor (CrateProcessor& p) : juce::AudioProcessorEditor (p), p
     addAndMakeVisible (root);
     root.setBounds (0, 0, kBaseW, kBaseH);
     root.painter = [this] (juce::Graphics& g) { paintPlate (g); };
+    root.overPainter = [this] (juce::Graphics& g) { if (fileHover) paintDropTarget (g); };
 
     // ---- Top bar
     link.setFont (font (14.0f));
     link.setIndents (12, 0);
     link.setJustification (juce::Justification::centredLeft);
-    link.setTextToShowWhenEmpty ("Paste a YouTube link, or hit Grab to use the one you copied", dim);
+    link.setTextToShowWhenEmpty ("Paste a YouTube link, or drop an audio file anywhere on Crate", dim);
     link.setSelectAllWhenFocused (true);
     link.onReturnKey = [this] { grabOrCancel(); };
     root.addAndMakeVisible (link);
@@ -1332,6 +1333,25 @@ CrateEditor::CrateEditor (CrateProcessor& p) : juce::AudioProcessorEditor (p), p
     grabButton.onClick = [this] { grabOrCancel(); };
     grabButton.setTooltip ("Download the beat as a WAV and find its BPM and key");
     root.addAndMakeVisible (grabButton);
+
+    openButton.setIcon ([] (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c)
+    {
+        // a folder
+        auto f = juce::Rectangle<float> (18.0f, 13.0f).withCentre (r.getCentre().translated (0.0f, 1.0f));
+        juce::Path p;
+        p.startNewSubPath (f.getX(), f.getBottom());
+        p.lineTo (f.getX(), f.getY());
+        p.lineTo (f.getX() + 6.5f, f.getY());
+        p.lineTo (f.getX() + 8.5f, f.getY() + 2.5f);
+        p.lineTo (f.getRight(), f.getY() + 2.5f);
+        p.lineTo (f.getRight(), f.getBottom());
+        p.closeSubPath();
+        g.setColour (c);
+        g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    });
+    openButton.setTooltip ("Open an audio or video file from your computer (or drag one onto Crate)");
+    openButton.onClick = [this] { openFile(); };
+    root.addAndMakeVisible (openButton);
 
     undoButton.setIcon ([] (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c) { iconUndo (g, r, c, false); });
     redoButton.setIcon ([] (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c) { iconUndo (g, r, c, true); });
@@ -1603,7 +1623,8 @@ void CrateEditor::layout()
     redoButton.setBounds (learnButton.getX() - 14 - 36, 10, 36, 34);
     undoButton.setBounds (redoButton.getX() - 4 - 36, 10, 36, 34);
     grabButton.setBounds (undoButton.getX() - 14 - 100, 10, 100, 34);
-    link.setBounds (140, 10, grabButton.getX() - 8 - 140, 34);
+    openButton.setBounds (grabButton.getX() - 6 - 40, 10, 40, 34);
+    link.setBounds (140, 10, openButton.getX() - 8 - 140, 34);
 
     // Deck.
     deck.setBounds (M, 64, W - 2 * M, 96);
@@ -1801,7 +1822,7 @@ void CrateEditor::paintPlate (juce::Graphics& g)
         g.drawText ("Dig up a beat", area.withY (cy + 44.0f).withHeight (48.0f), juce::Justification::centred);
         g.setColour (mute);
         g.setFont (font (14.0f));
-        g.drawFittedText ("Paste a YouTube link and hit Grab. Crate saves it as a WAV and finds the BPM and key.\n"
+        g.drawFittedText ("Paste a YouTube link and hit Grab, or drop an audio file here. Crate saves a WAV and finds the BPM and key.\n"
                           "Then flip the key and tempo, split the stems, chop it on the pads and drag what you made into your project.",
                           area.withY (cy + 96.0f).withHeight (44.0f).reduced (80.0f, 0.0f).toNearestInt(), juce::Justification::centredTop, 2);
         g.setColour (dim);
@@ -1867,7 +1888,7 @@ void CrateEditor::refresh()
 
     const bool loaded = snap.info.hasAudio() || snap.wave != nullptr;
     for (auto* c : root.getChildren())
-        if (c != &link && c != &grabButton && c != &undoButton && c != &redoButton && c != &learnButton && c != &menuButton && c != &learn
+        if (c != &link && c != &grabButton && c != &openButton && c != &undoButton && c != &redoButton && c != &learnButton && c != &menuButton && c != &learn
             && c != &tooltips)
             c->setVisible (loaded);
 
@@ -2241,10 +2262,62 @@ bool CrateEditor::keyStateChanged (bool isKeyDown)
 
 // ------------------------------------------------------------------ actions and menus
 
+void CrateEditor::openFile()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Open an audio or video file", juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                                   "*.wav;*.wave;*.aif;*.aiff;*.flac;*.mp3;*.ogg;*.opus;*.m4a;*.aac;*.wma;*.caf;*.mp4;*.mov;*.mkv;*.webm;*.avi");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this] (const juce::FileChooser& fc)
+                          {
+                              const auto f = fc.getResult();
+                              if (f.existsAsFile()) proc.importFile (f);
+                          });
+}
+
+bool CrateEditor::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    if (files.size() != 1) return false;
+    const juce::File f (files[0]);
+    // Not the WAVs Crate itself is handing out (a drag out of the waveform that lands back on Crate).
+    if (f == snap.info.audioFile || f == snap.editFile || f == snap.chopFile) return false;
+    return Grabber::looksLikeAudio (f);
+}
+
+void CrateEditor::filesDropped (const juce::StringArray& files, int, int)
+{
+    fileHover = false;
+    root.repaint();
+    if (files.size() == 1) proc.importFile (juce::File (files[0]));
+}
+
+void CrateEditor::paintDropTarget (juce::Graphics& g)
+{
+    g.fillAll (plate.withAlpha (0.9f));
+    auto area = juce::Rectangle<float> (0, 0, (float) kBaseW, (float) kBaseH).reduced (10.0f);
+    g.setColour (glass);
+    g.fillRoundedRectangle (area, 14.0f);
+    g.setColour (red2);
+    g.drawRoundedRectangle (area.reduced (1.0f), 14.0f, 2.0f);
+    g.setColour (light);
+    g.setFont (font (44.0f, Weight::displayBold));
+    g.drawText ("Drop it to load it", area.withTrimmedBottom (40.0f), juce::Justification::centred);
+    g.setColour (mute);
+    g.setFont (font (14.0f));
+    g.drawText ("Crate makes a WAV of it in Crate Grabs and finds the BPM and key.", area.withTrimmedTop (60.0f), juce::Justification::centred);
+}
+
 void CrateEditor::grabOrCancel()
 {
     if (snap.status.busy()) { proc.cancel(); return; }
     auto pasted = link.getText().trim();
+
+    // A file path pasted into the box (Windows' "Copy as path" puts quotes around it).
+    const auto path = pasted.unquoted().trim();
+    if (juce::File::isAbsolutePath (path) && juce::File (path).existsAsFile())
+    {
+        proc.importFile (juce::File (path));
+        return;
+    }
     if (pasted.isEmpty())
     {
         pasted = juce::SystemClipboard::getTextFromClipboard().trim();
@@ -2321,6 +2394,7 @@ void CrateEditor::showMenu()
         sizeMenu.addItem (300 + pct, juce::String (pct) + "%", true, std::abs (scale * 100.0 - pct) < 1.5);
 
     juce::PopupMenu m;
+    m.addItem (10, "Open an audio file...");
     m.addSubMenu ("Recent grabs", recentMenu);
     m.addSeparator();
     m.addItem (1, "Open Crate Grabs folder");
@@ -2361,6 +2435,7 @@ void CrateEditor::showMenu()
                              proc.showMessage ("Copied the link.");
                          }
                          else if (result == 8) setLearn (! learning);
+                         else if (result == 10) openFile();
                          else if (result == 9) { proc.resetMappings(); proc.showMessage ("Mappings are back to the defaults: Z X C V, A S D F, Q W E R, 1 2 3 4 and MIDI C1 to D#2."); }
                          else if (result == 3) proc.updateHelpers();
                          else if (result == 4) proc.reinstallHelpers();

@@ -49,6 +49,20 @@ bool Grabber::startGrab (const juce::String& link)
     return startThread();
 }
 
+bool Grabber::startImport (const juce::File& file)
+{
+    if (isThreadRunning())
+        return false;
+    mode = Mode::import;
+    importSource = file;
+    return startThread();
+}
+
+bool Grabber::looksLikeAudio (const juce::File& f)
+{
+    return f.hasFileExtension ("wav;wave;aif;aiff;aifc;flac;mp3;ogg;oga;opus;m4a;aac;alac;wma;caf;mp4;m4v;mov;mkv;webm;avi;3gp");
+}
+
 bool Grabber::startReopen (const GrabInfo& info, const Analysis& analysis)
 {
     if (isThreadRunning())
@@ -101,6 +115,7 @@ void Grabber::run()
         case Mode::reopen: runReopen(); break;
         case Mode::update: runUpdate(); break;
         case Mode::stems:  runStems();  break;
+        case Mode::import: runImport(); break;
     }
 
     for (;;)
@@ -319,7 +334,13 @@ void Grabber::runGrab()
         return fail ("Cancelled.");
     }
 
-    // 5. Give it a name your DAW will show on the clip: "Title [140 BPM F#m].wav"
+    if (! finishAsGrab (result, wav, work)) return;
+    sink.grabFinished (std::move (result));
+}
+
+// Names the WAV the way your DAW will show it on the clip, "Title [140 BPM F#m].wav", and moves it into Crate Grabs.
+bool Grabber::finishAsGrab (GrabResult& result, const juce::File& wav, const juce::File& work)
+{
     auto base = juce::File::createLegalFileName (result.info.title).trim();
     if (base.length() > 80) base = base.substring (0, 80).trim();
     if (base.isEmpty()) base = "Crate grab";
@@ -335,12 +356,146 @@ void Grabber::runGrab()
     if (! wav.moveFileTo (dest))
     {
         work.deleteRecursively();
-        return fail ("Couldn't save the WAV into " + grabs.getFullPathName());
+        fail ("Couldn't save the WAV into " + grabs.getFullPathName());
+        return false;
     }
     result.info.audioFile = dest;
     work.deleteRecursively();
-
     result.isNewGrab = true;
+    return true;
+}
+
+// ------------------------------------------------------------------ import
+
+void Grabber::runImport()
+{
+    auto stop = [this] { return threadShouldExit(); };
+    const auto src = importSource;
+    if (! src.existsAsFile())
+        return fail ("Can't find " + src.getFileName() + ".");
+
+    sink.setStatus (Stage::converting, -1.0f, "Loading " + src.getFileName() + "...");
+    auto work = Tools::crateDir().getChildFile ("work").getChildFile (juce::String (juce::Time::currentTimeMillis()));
+    work.createDirectory();
+    const auto wav = work.getChildFile ("import.wav");
+
+    // 1. Make a WAV of it: copy a WAV, decode what JUCE can read, and hand anything else (M4A, video...) to FFmpeg.
+    // JUCE's MP3 reader will "decode" any file it's given, so only trust it with something that starts like an MP3.
+    auto looksLikeMp3 = [] (const juce::File& f)
+    {
+        juce::FileInputStream in (f);
+        juce::uint8 h[10] {};
+        if (! in.openedOk() || in.read (h, 10) != 10) return false;
+        juce::int64 at = 0;
+        if (h[0] == 'I' && h[1] == 'D' && h[2] == '3')   // skip the ID3 tag
+            at = 10 + ((h[6] & 0x7f) << 21 | (h[7] & 0x7f) << 14 | (h[8] & 0x7f) << 7 | (h[9] & 0x7f));
+        juce::uint8 s[4] {};
+        if (! in.setPosition (at) || in.read (s, 4) != 4) return false;
+        return s[0] == 0xff && (s[1] & 0xe0) == 0xe0 && (s[1] & 0x18) != 0x08 && (s[1] & 0x06) != 0 && (s[2] & 0xf0) != 0xf0;
+    };
+
+    bool made = false;
+    std::unique_ptr<juce::AudioFormatReader> reader;
+    if (! src.hasFileExtension ("mp3") || looksLikeMp3 (src))
+        reader.reset (formats.createReaderFor (src));
+    if (reader != nullptr && reader->sampleRate > 0)
+    {
+        if (src.hasFileExtension ("wav;wave"))
+            made = src.copyFileTo (wav);
+        else
+        {
+            juce::WavAudioFormat wavFormat;
+            std::unique_ptr<juce::OutputStream> out (wav.createOutputStream());
+            const int chans = (int) juce::jlimit (1u, 2u, reader->numChannels);
+            std::unique_ptr<juce::AudioFormatWriter> writer;
+            if (out != nullptr)
+                writer = wavFormat.createWriterFor (out, juce::AudioFormatWriterOptions()
+                                                             .withSampleRate (reader->sampleRate)
+                                                             .withNumChannels (chans)
+                                                             .withBitsPerSample (24));
+            if (writer != nullptr)
+            {
+                juce::AudioBuffer<float> chunk (chans, 65536);
+                made = true;
+                for (juce::int64 pos = 0; pos < reader->lengthInSamples && made; pos += chunk.getNumSamples())
+                {
+                    if (stop()) break;
+                    const int n = (int) juce::jmin ((juce::int64) chunk.getNumSamples(), reader->lengthInSamples - pos);
+                    reader->read (&chunk, 0, n, pos, true, chans > 1);
+                    made = writer->writeFromAudioSampleBuffer (chunk, 0, n);
+                    sink.setStatus (Stage::converting, (float) pos / (float) juce::jmax ((juce::int64) 1, reader->lengthInSamples),
+                                    "Converting " + src.getFileName() + " to WAV...");
+                }
+            }
+        }
+    }
+    if (! made && ! stop())
+    {
+        auto tools = Tools::locate();
+        if (! tools.ffmpeg.existsAsFile())
+        {
+            sink.setStatus (Stage::setup, 0.0f, "This file needs FFmpeg: setting up Crate's free helpers (one time, about 160 MB)");
+            Tools::installMissing ([this] (const juce::String& msg, float p) { sink.setStatus (Stage::setup, p, msg); }, stop);
+            tools = Tools::locate();
+        }
+        if (tools.ffmpeg.existsAsFile() && ! stop())
+        {
+            sink.setStatus (Stage::converting, -1.0f, "Converting " + src.getFileName() + " to WAV...");
+            juce::StringArray log;
+            const int code = Tools::run ({ tools.ffmpeg.getFullPathName(), "-hide_banner", "-nostdin", "-y",
+                                           "-i", src.getFullPathName(), "-vn", "-map", "0:a:0", "-c:a", "pcm_s24le",
+                                           wav.getFullPathName() },
+                                         [&] (const juce::String& line) { log.add (line); }, stop);
+            Tools::crateDir().getChildFile ("last-grab.log").replaceWithText ("Crate import: " + src.getFullPathName() + "\n" + log.joinIntoString ("\n"));
+            made = code == 0 && wav.getSize() > 1000;
+        }
+    }
+    if (stop())
+    {
+        work.deleteRecursively();
+        return fail ("Cancelled.");
+    }
+    if (! made)
+    {
+        work.deleteRecursively();
+        return fail ("Crate can't read " + src.getFileName() + ". Try a WAV, MP3, FLAC, AIFF, M4A or a video file.");
+    }
+
+    // 2. What is it? The file name, minus any [BPM key] tags an earlier export added.
+    GrabResult result;
+    auto title = src.getFileNameWithoutExtension().trim();
+    for (const char* tag : { " (flip)", " (chop)" })
+        if (title.containsIgnoreCase (tag)) title = title.upToFirstOccurrenceOf (tag, false, true).trim();
+    if (title.endsWithChar (']') && title.lastIndexOfChar ('[') > 0 && title.fromLastOccurrenceOf ("[", false, false).containsIgnoreCase ("BPM"))
+        title = title.upToLastOccurrenceOf ("[", false, false).trim();
+    result.info.title = title.isNotEmpty() ? title : src.getFileName();
+    result.info.uploader = "From your computer";
+    result.info.videoId = "file-" + juce::String::toHexString ((src.getFullPathName() + juce::String (src.getSize())).hashCode64());
+
+    // 3. BPM + key.
+    sink.setStatus (Stage::analyzing, 0.0f, "Finding the BPM and key...");
+    juce::String err;
+    if (! loadAudio (wav, result, err))
+    {
+        work.deleteRecursively();
+        return fail (err);
+    }
+    if (result.audio->getMagnitude (0, result.audio->getNumSamples()) < 1e-5f || result.info.durationSec < 0.25)
+    {
+        work.deleteRecursively();
+        return fail (src.getFileName() + " has no sound in it.");
+    }
+    result.analysis = Analyzer::analyze (*result.audio, result.info.sampleRate,
+                                         [this] (float p) { sink.setStatus (Stage::analyzing, p, "Finding the BPM and key..."); },
+                                         stop);
+    result.analysis.durationSec = result.info.durationSec;
+    if (stop())
+    {
+        work.deleteRecursively();
+        return fail ("Cancelled.");
+    }
+
+    if (! finishAsGrab (result, wav, work)) return;
     sink.grabFinished (std::move (result));
 }
 

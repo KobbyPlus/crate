@@ -738,6 +738,14 @@ void CrateProcessor::grab (const juce::String& text)
         showMessage ("Hang on, Crate is still working on the last one.");
 }
 
+void CrateProcessor::importFile (const juce::File& file)
+{
+    if (! file.existsAsFile())
+        return setStatus (Stage::error, 0.0f, "Can't find " + file.getFileName() + ".");
+    if (! grabber.startImport (file))
+        showMessage ("Hang on, Crate is still working on the last one.");
+}
+
 void CrateProcessor::cancel()
 {
     grabber.cancel();

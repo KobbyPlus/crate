@@ -23,6 +23,8 @@ Using it
 - Split stems: click "Split stems". The first time it downloads the stems
   model (about 55 MB); a split takes a few minutes and runs in the background. Click a stem to mute
   it, right-click to solo it.
+- No link? Drag an audio file (WAV, MP3, FLAC, M4A, even a video) onto Crate,
+  or click the folder button next to Grab.
 - Pads: play them with the mouse, keys Z X C V / A S D F / Q W E R / 1 2 3 4,
   or MIDI notes C1 to D#2. To use your own keys or controller, hit Learn,
   click a pad or knob, then press the key, hit the pad or turn the knob.

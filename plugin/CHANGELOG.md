@@ -1,5 +1,10 @@
 # Crate plugin changelog
 
+## 0.5.0
+
+- **Load audio files, not just links.** Drag a file anywhere onto Crate, click the folder button next to Grab, or paste a file's path into the link box. WAV, MP3, FLAC, AIFF and OGG open straight away; M4A, AAC, Opus, WMA and video files (MP4, MOV, MKV, WebM) go through FFmpeg. Crate makes a WAV of it in Crate Grabs, named with its BPM and key, and everything else works the same: flip, stems, pads, chops, drag out.
+- A broken or silent file gets a clear message instead of loading noise.
+
 ## 0.4.2
 
 - Fixed: after typing in the link box, the pad keys typed into it instead of playing pads. Clicking anywhere else now hands the keyboard back to the pads.

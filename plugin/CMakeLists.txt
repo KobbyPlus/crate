@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(CratePlugin VERSION 0.4.2 LANGUAGES C CXX)
+project(CratePlugin VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -102,6 +102,7 @@ target_sources(Crate PRIVATE
     src/Theme.cpp)
 
 target_compile_definitions(Crate PUBLIC
+    JUCE_USE_MP3AUDIOFORMAT=1
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=1
     JUCE_VST3_CAN_REPLACE_VST2=0
@@ -240,7 +241,7 @@ if(CRATE_BUILD_TESTS)
         src/Waveform.cpp src/Theme.cpp)
     target_include_directories(CrateSelfTest PRIVATE src)
     target_compile_definitions(CrateSelfTest PRIVATE
-        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=1
+        JUCE_USE_MP3AUDIOFORMAT=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=1
         JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}")
     target_link_libraries(CrateSelfTest PRIVATE CrateAssets signalsmith-stretch juce::juce_audio_utils juce::juce_dsp
         PUBLIC juce::juce_recommended_config_flags)
