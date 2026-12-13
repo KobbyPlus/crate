@@ -30,7 +30,9 @@ public:
     // Where the stems for a given WAV are cached.
     static juce::File stemsFolderFor (const juce::File& audioFile);
     void cancel();
-    void shutdown() { stopThread (8000); }   // cancel and wait; call before the sink goes away
+    // Cancel and wait; call before the sink goes away. Every job stops within moments of being asked
+    // (helper programs are killed, long loops check in often), so this never keeps the DAW waiting.
+    void shutdown() { signalThreadShouldExit(); stopThread (5000); }
     bool isBusy() const { return isThreadRunning(); }
 
     // Cleans up a pasted link. Returns an empty string if it doesn't look like a link.

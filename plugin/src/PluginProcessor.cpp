@@ -123,7 +123,7 @@ public:
     };
 
     explicit EditRenderer (CrateProcessor& p) : juce::Thread ("Crate renderer"), owner (p) { startThread(); }
-    ~EditRenderer() override { stopThread (10000); }
+    ~EditRenderer() override { signalThreadShouldExit(); notify(); stopThread (5000); }
 
     void request (Job j)
     {
@@ -829,27 +829,29 @@ void CrateProcessor::applyStemMix()
     std::shared_ptr<juce::AudioBuffer<float>> next;
     std::shared_ptr<const WaveDetail> nextWave;
     double nextRate = 44100.0;
+    StemSet stems;
     {
         const juce::ScopedLock sl (stateLock);
-        if (mask == FlipSettings::allStems || ! stemSet.valid())
-        {
-            next = originalAudio;
-            nextRate = originalRate;
-            nextWave = originalWave;
-        }
-        else
-        {
-            int len = std::numeric_limits<int>::max();
-            for (const auto& s : stemSet.stems) len = juce::jmin (len, s->getNumSamples());
-            next = std::make_shared<juce::AudioBuffer<float>> (2, juce::jmax (1, len));
-            next->clear();
-            for (int i = 0; i < kNumStems; ++i)
-                if ((mask >> i) & 1)
-                    for (int ch = 0; ch < 2; ++ch)
-                        next->addFrom (ch, 0, *stemSet.stems[(size_t) i], ch, 0, len);
-            nextRate = stemSet.rate;
-            nextWave = WaveDetail::make (*next, nextRate);
-        }
+        stems = stemSet;   // shared buffers: cheap to copy, and the mixing below runs without holding the lock
+        next = originalAudio;
+        nextRate = originalRate;
+        nextWave = originalWave;
+    }
+    if (mask != FlipSettings::allStems && stems.valid())
+    {
+        int len = std::numeric_limits<int>::max();
+        for (const auto& s : stems.stems) len = juce::jmin (len, s->getNumSamples());
+        next = std::make_shared<juce::AudioBuffer<float>> (2, juce::jmax (1, len));
+        next->clear();
+        for (int i = 0; i < kNumStems; ++i)
+            if ((mask >> i) & 1)
+                for (int ch = 0; ch < 2; ++ch)
+                    next->addFrom (ch, 0, *stems.stems[(size_t) i], ch, 0, len);
+        nextRate = stems.rate;
+        nextWave = WaveDetail::make (*next, nextRate);
+    }
+    {
+        const juce::ScopedLock sl (stateLock);
         wave = nextWave;
     }
 

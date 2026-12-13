@@ -1,4 +1,7 @@
 #include "Tools.h"
+#include <atomic>
+#include <chrono>
+#include <thread>
 
 namespace crate
 {
@@ -179,12 +182,37 @@ int Tools::run (const juce::StringArray& args, std::function<void (const juce::S
         }
     };
 
+    // Reading the helper's output waits until it prints something, and a stem split can go a long
+    // time between lines. So a watcher kills the helper the moment we're told to stop; that ends
+    // the read straight away and Crate never keeps your DAW waiting (closing a project, a new session).
+    std::atomic<bool> finished { false }, killed { false };
+    std::thread watcher;
+    if (shouldStop)
+        watcher = std::thread ([&]
+        {
+            while (! finished.load())
+            {
+                if (shouldStop())
+                {
+                    killed.store (true);
+                    proc.kill();
+                    return;
+                }
+                std::this_thread::sleep_for (std::chrono::milliseconds (15));
+            }
+        });
+    struct Join
+    {
+        std::atomic<bool>& done; std::thread& t;
+        ~Join() { done.store (true); if (t.joinable()) t.join(); }
+    } join { finished, watcher };
+
     // One byte at a time: JUCE's pipe read waits until it has filled the buffer,
     // and we want each progress line the moment yt-dlp prints it.
     char c = 0;
     for (;;)
     {
-        if (shouldStop && shouldStop())
+        if (killed.load() || (shouldStop && shouldStop()))
         {
             proc.kill();
             return -2;
@@ -197,6 +225,7 @@ int Tools::run (const juce::StringArray& args, std::function<void (const juce::S
         }
         else if (! proc.isRunning())
         {
+            if (killed.load()) return -2;
             break;
         }
         else

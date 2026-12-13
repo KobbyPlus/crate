@@ -1,5 +1,10 @@
 # Crate plugin changelog
 
+## 0.5.1
+
+- Fixed: FL Studio could freeze ("one moment", then "not responding") when you started a new project or closed one while Crate was splitting stems or downloading. Crate waited for its helper program to print its next progress line before it could stop, and a stem split can go a long time between lines. Crate now stops its helpers the instant it's closed, so closing takes a moment, not minutes.
+- Mixing stems no longer holds a lock the DAW also needs when saving.
+
 ## 0.5.0
 
 - **Load audio files, not just links.** Drag a file anywhere onto Crate, click the folder button next to Grab, or paste a file's path into the link box. WAV, MP3, FLAC, AIFF and OGG open straight away; M4A, AAC, Opus, WMA and video files (MP4, MOV, MKV, WebM) go through FFmpeg. Crate makes a WAV of it in Crate Grabs, named with its BPM and key, and everything else works the same: flip, stems, pads, chops, drag out.

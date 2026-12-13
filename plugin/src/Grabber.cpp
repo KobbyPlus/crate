@@ -18,7 +18,8 @@ Grabber::Grabber (GrabSink& s) : juce::Thread ("Crate grabber"), sink (s)
 
 Grabber::~Grabber()
 {
-    stopThread (8000);
+    signalThreadShouldExit();
+    stopThread (5000);
 }
 
 juce::String Grabber::normaliseUrl (juce::String text)
@@ -642,6 +643,7 @@ void Grabber::runStems (bool cacheOnly)
     set.source = source;
     for (int i = 0; i < kNumStems; ++i)
     {
+        if (threadShouldExit()) return;
         std::unique_ptr<juce::AudioFormatReader> r (formats.createReaderFor (stemFile (i)));
         if (r == nullptr)
             return fail ("Couldn't read the stems.");

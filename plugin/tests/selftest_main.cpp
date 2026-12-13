@@ -427,6 +427,25 @@ static int runAutoset (const juce::File& wav)
     return ok ? 0 : 2;
 }
 
+// Closing Crate while a stem split is running (what FL does on a new project) must not keep the host waiting.
+static int runShutdown (const juce::File& wav)
+{
+    auto* proc = new CrateProcessor();
+    RecentGrab r;
+    r.info.audioFile = wav;
+    proc->reopen (r);
+    if (! waitForReady (*proc)) return 2;
+    proc->splitStems();
+    for (int i = 0; i < 100 && proc->snapshot().status.stage != Stage::separating; ++i) juce::Thread::sleep (50);
+    juce::Thread::sleep (1500);
+    std::cout << "status while splitting: " << proc->snapshot().status.message << "\n";
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    delete proc;
+    const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+    std::cout << "closing Crate mid-split took " << (int) ms << " ms\n";
+    return ms < 1500 ? 0 : 2;
+}
+
 // Loading a file from the computer instead of a link: argv = files, each followed by the BPM it should find (0 = should fail).
 static int runImport (const juce::StringArray& args)
 {
@@ -820,6 +839,8 @@ int main (int argc, char* argv[])
                              juce::String (argv[6]).getIntValue() != 0);
     if (mode == "chop" && argc >= 4)
         return runChop (cwd.getChildFile (argv[2]), cwd.getChildFile (argv[3]), argc > 4 && juce::String (argv[4]) == "flip");
+    if (mode == "shutdown")
+        return runShutdown (cwd.getChildFile (argv[2]));
     if (mode == "import")
     {
         juce::StringArray rest;
