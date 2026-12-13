@@ -1,5 +1,10 @@
 # Crate plugin changelog
 
+## 0.5.2
+
+- Fixed: FL Studio still froze ("not responding") on a new project or when closing, even with Crate idle. Crate kept its fonts and logo in global storage, and on Windows those hold on to Direct2D / DirectWrite. They were only let go when FL unloaded Crate's DLL, and shutting Direct2D down at that point deadlocks. They now belong to the Crate window and are released when it closes.
+- New Windows test in the build: a small host loads Crate like a DAW, draws its window, closes it and unloads the DLL, and fails if any step hangs.
+
 ## 0.5.1
 
 - Fixed: FL Studio could freeze ("one moment", then "not responding") when you started a new project or closed one while Crate was splitting stems or downloading. Crate waited for its helper program to print its next progress line before it could stop, and a stem split can go a long time between lines. Crate now stops its helpers the instant it's closed, so closing takes a moment, not minutes.

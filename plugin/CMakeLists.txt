@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(CratePlugin VERSION 0.5.1 LANGUAGES C CXX)
+project(CratePlugin VERSION 0.5.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -249,3 +249,13 @@ if(CRATE_BUILD_TESTS)
         target_link_libraries(CrateSelfTest PRIVATE CURL::libcurl)
     endif()
 endif()
+
+# A tiny VST3 host that loads, draws, closes and unloads Crate, timing each step
+# (built only when asked for: cmake --build build --target CrateHostTest).
+juce_add_console_app(CrateHostTest PRODUCT_NAME "CrateHostTest")
+target_sources(CrateHostTest PRIVATE tests/host_main.cpp)
+target_compile_definitions(CrateHostTest PRIVATE
+    JUCE_PLUGINHOST_VST3=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(CrateHostTest PRIVATE juce::juce_audio_processors juce::juce_gui_basics
+    PUBLIC juce::juce_recommended_config_flags)
+set_target_properties(CrateHostTest PROPERTIES EXCLUDE_FROM_ALL TRUE)

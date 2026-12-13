@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace crate::theme
@@ -36,12 +38,28 @@ void drawRecessed (juce::Graphics&, juce::Rectangle<float>, float radius, juce::
 juce::Image logo();
 
 // Flat, dark controls that match the extension's panel.
+// Crate's fonts and logo. On Windows each one holds on to Direct2D / DirectWrite, so they must never
+// outlive the window: kept in a global, they'd be released when the DAW unloads Crate's DLL, where
+// shutting down Direct2D deadlocks and freezes the DAW. Each LookAndFeel shares one set, freed with the last window.
+struct Assets
+{
+    Assets();
+    ~Assets();
+    std::array<juce::Typeface::Ptr, 5> faces;
+    juce::Image logo;
+    static Assets* current;   // the live set, or nullptr when no Crate window is open
+};
+
 class LookAndFeel : public juce::LookAndFeel_V4
 {
 public:
     LookAndFeel();
 
     juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override;
+
+private:
+    juce::SharedResourcePointer<Assets> assets;
+public:
 
     void fillTextEditorBackground (juce::Graphics&, int width, int height, juce::TextEditor&) override;
     void drawTextEditorOutline (juce::Graphics&, int width, int height, juce::TextEditor&) override;

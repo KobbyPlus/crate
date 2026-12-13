@@ -6,23 +6,24 @@ namespace crate::theme
 
 namespace
 {
-juce::Typeface::Ptr typeface (Weight w)
+juce::Typeface::Ptr makeFace (Weight w)
 {
-    static juce::Typeface::Ptr regular  = juce::Typeface::createSystemTypefaceFor (CrateAssets::InterRegular_ttf,  (size_t) CrateAssets::InterRegular_ttfSize);
-    static juce::Typeface::Ptr semibold = juce::Typeface::createSystemTypefaceFor (CrateAssets::InterSemiBold_ttf, (size_t) CrateAssets::InterSemiBold_ttfSize);
-    static juce::Typeface::Ptr heavy    = juce::Typeface::createSystemTypefaceFor (CrateAssets::InterExtraBold_ttf, (size_t) CrateAssets::InterExtraBold_ttfSize);
-    static juce::Typeface::Ptr display  = juce::Typeface::createSystemTypefaceFor (CrateAssets::BarlowCondensedSemiBold_ttf, (size_t) CrateAssets::BarlowCondensedSemiBold_ttfSize);
-    static juce::Typeface::Ptr displayB = juce::Typeface::createSystemTypefaceFor (CrateAssets::BarlowCondensedBold_ttf, (size_t) CrateAssets::BarlowCondensedBold_ttfSize);
-
     switch (w)
     {
-        case Weight::display:     return display;
-        case Weight::displayBold: return displayB;
-        case Weight::semibold:  return semibold;
-        case Weight::extrabold: return heavy;
-        case Weight::regular:   break;
+        case Weight::display:     return juce::Typeface::createSystemTypefaceFor (CrateAssets::BarlowCondensedSemiBold_ttf, (size_t) CrateAssets::BarlowCondensedSemiBold_ttfSize);
+        case Weight::displayBold: return juce::Typeface::createSystemTypefaceFor (CrateAssets::BarlowCondensedBold_ttf, (size_t) CrateAssets::BarlowCondensedBold_ttfSize);
+        case Weight::semibold:    return juce::Typeface::createSystemTypefaceFor (CrateAssets::InterSemiBold_ttf, (size_t) CrateAssets::InterSemiBold_ttfSize);
+        case Weight::extrabold:   return juce::Typeface::createSystemTypefaceFor (CrateAssets::InterExtraBold_ttf, (size_t) CrateAssets::InterExtraBold_ttfSize);
+        case Weight::regular:     break;
     }
-    return regular;
+    return juce::Typeface::createSystemTypefaceFor (CrateAssets::InterRegular_ttf, (size_t) CrateAssets::InterRegular_ttfSize);
+}
+
+juce::Typeface::Ptr typeface (Weight w)
+{
+    if (Assets::current != nullptr)
+        return Assets::current->faces[(size_t) w];
+    return makeFace (w);   // no window open (tests): a one-off, freed with the Font that uses it
 }
 } // namespace
 
@@ -61,10 +62,26 @@ void drawRecessed (juce::Graphics& g, juce::Rectangle<float> r, float radius, ju
     g.drawRoundedRectangle (r.reduced (0.5f), radius, 1.0f);
 }
 
+Assets* Assets::current = nullptr;
+
+Assets::Assets()
+{
+    for (int w = 0; w < (int) faces.size(); ++w)
+        faces[(size_t) w] = makeFace ((Weight) w);
+    logo = juce::ImageFileFormat::loadFrom (CrateAssets::logo_png, (size_t) CrateAssets::logo_pngSize);
+    current = this;
+}
+
+Assets::~Assets()
+{
+    if (current == this) current = nullptr;
+}
+
 juce::Image logo()
 {
-    static juce::Image img = juce::ImageCache::getFromMemory (CrateAssets::logo_png, CrateAssets::logo_pngSize);
-    return img;
+    if (Assets::current != nullptr)
+        return Assets::current->logo;
+    return juce::ImageFileFormat::loadFrom (CrateAssets::logo_png, (size_t) CrateAssets::logo_pngSize);
 }
 
 LookAndFeel::LookAndFeel()

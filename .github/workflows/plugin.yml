@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   build:
@@ -57,6 +58,29 @@ jobs:
           FLIP=$(find build -type f \( -name "CrateFlip" -o -name "CrateFlip.exe" -o -name "crate-flip" -o -name "crate-flip.exe" \) | head -1)
           python plugin/tests/check_analyzer.py "$ANALYZE"
           python plugin/tests/check_flip.py "$FLIP" "$ANALYZE"
+
+      - name: Build the test host (Windows)
+        if: runner.os == 'Windows'
+        run: cmake --build build --config Release --parallel 4 --target CrateHostTest
+
+      - name: "For comparison: close-and-unload test on the previous build (0.5.1)"
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 49062138512 --repo "$GITHUB_REPOSITORY" -n Crate-Plugin-Windows -D old
+          (cd old && unzip -q -o Crate-Plugin-Windows.zip)
+          HOST=$(find build -name CrateHostTest.exe | head -1)
+          "$HOST" old/Crate.vst3
+
+      - name: Close-and-unload test (this build), like FL starting a new project
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          HOST=$(find build -name CrateHostTest.exe | head -1)
+          "$HOST" build/Crate_artefacts/Release/VST3/Crate.vst3
 
       - name: Get the stems model (cached)
         id: model
